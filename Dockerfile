@@ -84,7 +84,7 @@ USER node
 # kernel OOM SIGKILL — uncatchable, so decrypted handles die unlocked and the
 # state lock is stranded for a human to clear. Held well under the cap because
 # Argon2 is memory-hard and allocates NATIVELY, outside this heap.
-ENV NODE_OPTIONS=--max-old-space-size=512 \
+ENV NODE_OPTIONS="--max-old-space-size=512 --max-semi-space-size=16" \
     NODE_ENV=production \
     PORT=3000 \
     TEE_CONFIG_DIR=/app/config \

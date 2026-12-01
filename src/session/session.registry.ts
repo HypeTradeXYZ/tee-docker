@@ -124,6 +124,7 @@ export interface SessionRegistryDiagnostics {
   readonly leasesPerWorkspaceCap: number;
   readonly durableKeysPerWalletCap: number;
   readonly durableKeysEvicted: number;
+  readonly memory?: { readonly budgetBytes: number; readonly residentEstimateBytes: number; readonly refusals: number };
 }
 
 /** Live durable keys of one session, counted per pinned account slug so pin checks stay O(1) however many keys accumulate. */
@@ -177,6 +178,7 @@ export class SessionRegistry implements OnApplicationShutdown {
   readonly #overCap = new WeakMap<Session, number>();
   readonly #pressure: DurablePressure;
   #durableEvictions = 0;
+  #memoryRefusals = 0;
 
   constructor(
     @Inject(PATHS) private readonly paths: Paths,
@@ -442,9 +444,11 @@ export class SessionRegistry implements OnApplicationShutdown {
       // entry. The guarded provider repeats this check at open time.
       await this.storage.assertExisting(tenant.id, workspaceSlug);
       this.admitHandle(tenant, durable);
+      this.assertMemoryHeadroom(this.openingBytes(tenant.id, workspaceSlug));
       const releaseCore = await this.acquireCore('request');
       try {
         const overCap = this.admitHandle(tenant, durable);
+        this.assertMemoryHeadroom(this.openingBytes(tenant.id, workspaceSlug));
         const opened = await this.openCold(tenant, key, workspaceSlug, password, scopes, binding);
         if (overCap) this.#overCap.set(opened.session, tenant.limits.maxUnlockedWorkspaces);
         return opened;
@@ -617,9 +621,11 @@ export class SessionRegistry implements OnApplicationShutdown {
         throw new TeeError('TEE_WORKSPACE_IN_USE', `workspace "${workspaceSlug}" is in use`);
       }
       this.assertHandleCapacity(tenant);
+      this.assertMemoryHeadroom(this.capacity.memory?.perWorkspaceBytes ?? 0);
       const releaseCore = await this.acquireCore('request');
       try {
         this.assertHandleCapacity(tenant);
+        this.assertMemoryHeadroom(this.capacity.memory?.perWorkspaceBytes ?? 0);
         return await this.provisionAdmitted(key, tenantId, workspaceSlug, provision);
       } finally {
         releaseCore();
@@ -1269,7 +1275,7 @@ export class SessionRegistry implements OnApplicationShutdown {
         this.evictDurableKey(session, victim, 'binding');
         evicted += 1;
       }
-      if (evicted === 0 && admitted.length > 0 && this.#pressure.underPressure()) {
+      if (evicted === 0 && admitted.length > 0 && (this.#pressure.underPressure() || this.memoryUnderPressure())) {
         this.evictDurableKey(session, leastRecentlyUsed(admitted), 'pressure');
       }
       delete lease.pending;
@@ -1371,6 +1377,9 @@ export class SessionRegistry implements OnApplicationShutdown {
       leasesPerWorkspaceCap: this.capacity.leasesPerWorkspace,
       durableKeysPerWalletCap: this.capacity.apiKeysPerWallet ?? DEFAULT_API_KEYS_PER_WALLET,
       durableKeysEvicted: this.#durableEvictions,
+      ...(this.capacity.memory
+        ? { memory: { budgetBytes: this.capacity.memory.budgetBytes, residentEstimateBytes: this.residentBytes(), refusals: this.#memoryRefusals } }
+        : {}),
     };
   }
 
@@ -1386,6 +1395,61 @@ export class SessionRegistry implements OnApplicationShutdown {
     }
     if (charged.length >= this.capacity.process) {
       throw capacityError('process', this.capacity.process, this.retryWhenFreeable(charged));
+    }
+  }
+
+  assertWalletHeadroom(adding: number): void {
+    this.assertMemoryHeadroom(adding * (this.capacity.memory?.perWalletBytes ?? 0));
+  }
+
+  walletHeadroom(): number {
+    const memory = this.capacity.memory;
+    if (!memory) return Number.POSITIVE_INFINITY;
+    return Math.max(0, Math.floor((memory.budgetBytes - this.residentBytes()) / memory.perWalletBytes));
+  }
+
+  private memoryUnderPressure(): boolean {
+    const memory = this.capacity.memory;
+    return memory !== undefined && this.residentBytes() >= memory.budgetBytes;
+  }
+
+  private assertMemoryHeadroom(extraBytes: number): void {
+    const memory = this.capacity.memory;
+    if (!memory) return;
+    const resident = this.residentBytes();
+    if (resident + extraBytes <= memory.budgetBytes) return;
+    this.#memoryRefusals += 1;
+    if (resident === 0) this.logger.error(`one workspace needs ${extraBytes} bytes, more than the whole ${memory.budgetBytes}-byte memory budget`);
+    throw capacityError('memory', memory.budgetBytes, CAPACITY_RETRY_SEC);
+  }
+
+  private openingBytes(tenantId: string, workspaceSlug: string): number {
+    const memory = this.capacity.memory;
+    if (!memory) return 0;
+    return memory.perWorkspaceBytes + memory.perWalletBytes * (this.ledgerWallets(tenantId).get(workspaceSlug) ?? 0);
+  }
+
+  private residentBytes(): number {
+    const memory = this.capacity.memory;
+    if (!memory) return 0;
+    const wallets = new Map<string, Map<string, number>>();
+    let total = 0;
+    for (const entry of this.chargedEntries()) {
+      let counts = wallets.get(entry.tenantId);
+      if (!counts) {
+        counts = this.ledgerWallets(entry.tenantId);
+        wallets.set(entry.tenantId, counts);
+      }
+      total += memory.perWorkspaceBytes + memory.perWalletBytes * (counts.get(entry.workspaceSlug) ?? 0);
+    }
+    return total;
+  }
+
+  private ledgerWallets(tenantId: string): Map<string, number> {
+    try {
+      return new Map(this.state.tenant(tenantId).workspaces.map((workspace) => [workspace.slug, workspace.walletCount]));
+    } catch {
+      return new Map();
     }
   }
 
@@ -1720,7 +1784,7 @@ export function isAdmissionRefusal(error: unknown): boolean {
 }
 
 /** Capacity held only by durable pins frees on no clock, so it carries no retry hint; anything else frees by the next sweep. */
-function capacityError(scope: 'workspace' | 'tenant' | 'process', limit: number, retryAfterSec?: number): TeeError {
+function capacityError(scope: 'workspace' | 'tenant' | 'process' | 'memory', limit: number, retryAfterSec?: number): TeeError {
   return new TeeError(
     'TEE_SESSION_CAPACITY',
     'unlocked workspace capacity reached; close a session or retry later',

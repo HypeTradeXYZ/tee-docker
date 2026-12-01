@@ -47,8 +47,9 @@ describe('.env.example completeness (L-08)', () => {
         if (!ERROR_CODES.has(match[1]!)) used.add(match[1]!);
       }
     }
-    // NODE_ENV is set by the runtime, not by operator config.
+    // NODE_ENV and NODE_OPTIONS are set by the runtime image, not by operator config.
     used.delete('NODE_ENV');
+    used.delete('NODE_OPTIONS');
     // Removed, and documented in .env.example as removed rather than as a knob.
     used.delete('TEE_SKIP_KDF_CHECK');
 

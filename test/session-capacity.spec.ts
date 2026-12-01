@@ -1,4 +1,4 @@
-import { sessionCapacityFromEnv } from '../src/session/session-capacity';
+import { memoryBudgetFromEnv, sessionCapacityFromEnv } from '../src/session/session-capacity';
 import { LimitsSchema } from '../src/config/schemas';
 
 describe('sessionCapacityFromEnv', () => {
@@ -26,6 +26,7 @@ describe('sessionCapacityFromEnv', () => {
       apiKeysPerWallet: 4,
       maxQueuedRequests: 32,
       requestQueueWaitMs: 10_000,
+      memory: expect.objectContaining({ perWorkspaceBytes: 4 * 1024 * 1024, perWalletBytes: 5 * 1024 }),
     });
   });
 
@@ -72,5 +73,24 @@ describe('tenant unlocked workspace capacity', () => {
     expect(LimitsSchema.parse({ ...base, maxUnlockedWorkspaces: 12 }).maxUnlockedWorkspaces).toBe(
       12,
     );
+  });
+});
+
+describe('memoryBudgetFromEnv', () => {
+  const MIB = 1024 * 1024;
+
+  it('budgets a share of the old-generation ceiling, not of heap_size_limit', () => {
+    expect(memoryBudgetFromEnv({}, 560 * MIB, ['--max-old-space-size=512', '--max-semi-space-size=16']).budgetBytes)
+      .toBe(Math.floor(0.75 * 512 * MIB));
+    expect(memoryBudgetFromEnv({ NODE_OPTIONS: '--max-semi-space-size=16' }, 560 * MIB, []).budgetBytes)
+      .toBe(Math.floor(0.75 * 512 * MIB));
+    expect(memoryBudgetFromEnv({}, 560 * MIB, []).budgetBytes).toBe(Math.floor(0.75 * 368 * MIB));
+  });
+
+  it('takes an exact byte budget over the ratio, and rejects bad values', () => {
+    expect(memoryBudgetFromEnv({ TEE_HEAP_BUDGET_BYTES: '1000' }, 560 * MIB, []).budgetBytes).toBe(1000);
+    expect(() => memoryBudgetFromEnv({ TEE_HEAP_BUDGET_RATIO: '0' }, 560 * MIB, [])).toThrow('TEE_HEAP_BUDGET_RATIO');
+    expect(() => memoryBudgetFromEnv({ TEE_HEAP_BUDGET_RATIO: '1.5' }, 560 * MIB, [])).toThrow('TEE_HEAP_BUDGET_RATIO');
+    expect(() => memoryBudgetFromEnv({ TEE_HEAP_BUDGET_BYTES: 'lots' }, 560 * MIB, [])).toThrow('TEE_HEAP_BUDGET_BYTES');
   });
 });

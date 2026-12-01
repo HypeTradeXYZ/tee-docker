@@ -167,6 +167,7 @@ export class AccountsService {
 
   /** Persist tenant-wide headroom before any wallet-producing core call. */
   private async reserveWallets(session: Session, tenant: Tenant, adding: number): Promise<void> {
+    this.sessions.assertWalletHeadroom(adding);
     const liveBefore = this.liveWalletCount(session);
     const damaged = hasDamagedAccounts(session.handle);
     await this.state.mutate((draft) => {

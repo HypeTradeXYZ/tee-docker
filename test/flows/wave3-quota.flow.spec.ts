@@ -271,3 +271,34 @@ describe('wave-3 ledger commits per operation', () => {
     }
   });
 });
+
+describe('wave-3 memory budget', () => {
+  it('refuses a derive past the memory budget with a retry-after, leaving the ledger and signing untouched', async () => {
+    const budget = 4 * 1024 * 1024 + 3 * 5 * 1024;
+    const harness = await boot({ env: { TEE_HEAP_BUDGET_BYTES: String(budget) } });
+    try {
+      const http = () => request(harness.app.getHttpServer());
+      await createWorkspace(http() as never, 'desk-m');
+      const token = (await http().post('/v1/auth/token').set(authHeaders())
+        .send({ workspace: 'desk-m', password: PASSWORD }).expect(201)).body.token as string;
+      const slug = (await http().post('/v1/accounts').set(bearer(token))
+        .send({ displayName: 'Budgeted', kind: 'HD' }).expect(201)).body.account.slug as string;
+      await http().post(`/v1/accounts/${slug}/wallets`).set(bearer(token)).send({ count: 2 }).expect(201);
+
+      const refused = await http().post(`/v1/accounts/${slug}/wallets`).set(bearer(token)).send({ count: 1 });
+      expect(refused.status).toBe(429);
+      expect(refused.body.error).toMatchObject({
+        code: 'session_capacity_exceeded',
+        details: { scope: 'memory', limit: budget, retryAfterSec: 30 },
+      });
+      expect(refused.headers['retry-after']).toBe('30');
+      expect((await http().get('/v1/quota').set(authHeaders()).expect(200)).body.wallets.used).toBe(3);
+
+      const wallets = await http().get(`/v1/accounts/${slug}/wallets`).set(bearer(token)).expect(200);
+      const address = wallets.body.wallets[0].addresses.find((a: { vm: string }) => a.vm === 'evm').publicKey as string;
+      await http().post('/v1/sign/message').set(bearer(token)).send({ address, message: 'still signing' }).expect(200);
+    } finally {
+      await harness.close();
+    }
+  });
+});

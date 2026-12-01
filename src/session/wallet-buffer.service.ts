@@ -119,7 +119,7 @@ export class WalletBufferService {
     if (this.unallocatedCount(account) >= this.config.lowWatermark) return;
     const walletTotal = this.state.tenant(tenant.id).walletTotal;
     const headroom = Math.max(0, tenant.limits.maxWallets - walletTotal);
-    const toDerive = Math.min(this.config.batchSize, headroom);
+    const toDerive = Math.min(this.config.batchSize, headroom, this.sessions.walletHeadroom());
     if (toDerive <= 0) return;
     await this.accounts.deriveWallets(session, tenant, slug, toDerive, 'background');
     this.logger.log(`buffer replenished ${tenant.id}/${slug} by ${toDerive}`);

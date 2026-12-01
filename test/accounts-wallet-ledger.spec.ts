@@ -40,7 +40,7 @@ describe('account display-name admission', () => {
     async (displayName) => {
       const create = jest.fn();
       const state = { mutate: jest.fn() } as unknown as ServiceStateService;
-      const sessions = { recordAccountExposure: jest.fn(), acquireCore: async () => () => undefined } as unknown as SessionRegistry;
+      const sessions = { recordAccountExposure: jest.fn(), acquireCore: async () => () => undefined, assertWalletHeadroom: () => undefined } as unknown as SessionRegistry;
       const service = new AccountsService(sessions, state, new AccountCreationLimiter(10_000, Date.now));
       const session = {
         unusable: false,
@@ -76,7 +76,7 @@ describe('account display-name admission', () => {
       mutate: jest.fn(async (fn: (value: typeof draft) => unknown) => fn(draft)),
     } as unknown as ServiceStateService;
     const sessions = {
-      acquireCore: async () => () => undefined,
+      acquireCore: async () => () => undefined, assertWalletHeadroom: () => undefined,
       recordAccountExposure: jest.fn(),
       syncWalletCount: jest.fn(async () => undefined),
       markUnusable: jest.fn(),
@@ -587,7 +587,7 @@ describe('account creation rate limit', () => {
       mutate: jest.fn(async (fn: (value: typeof draft) => unknown) => fn(structuredClone(draft))),
     } as unknown as ServiceStateService;
     const sessions = {
-      acquireCore: async () => () => undefined,
+      acquireCore: async () => () => undefined, assertWalletHeadroom: () => undefined,
       recordAccountExposure: jest.fn(),
       syncWalletCount: jest.fn(async () => undefined),
       markUnusable: jest.fn(),

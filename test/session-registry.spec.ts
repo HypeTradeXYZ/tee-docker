@@ -1153,7 +1153,7 @@ describe('Cold Vault accounts are not exposed by creation (L-07)', () => {
     };
     const service = new AccountsService(
       {
-        acquireCore: async () => () => undefined,
+        acquireCore: async () => () => undefined, assertWalletHeadroom: () => undefined,
         recordAccountExposure,
         requireAccount: jest.fn(),
         syncWalletCount: jest.fn().mockResolvedValue(undefined),
@@ -1189,7 +1189,7 @@ describe('Cold Vault accounts are not exposed by creation (L-07)', () => {
     };
     const service = new AccountsService(
       {
-        acquireCore: async () => () => undefined,
+        acquireCore: async () => () => undefined, assertWalletHeadroom: () => undefined,
         recordAccountExposure,
         requireAccount: jest.fn(),
         syncWalletCount: jest.fn().mockResolvedValue(undefined),
@@ -1980,6 +1980,81 @@ describe('SessionRegistry durable admission over a full cap', () => {
     const before = opens;
     await expect(mint(registry, 'desk-c')).rejects.toMatchObject({ code: 'TEE_SESSION_CAPACITY', details: { scope: 'tenant' } });
     expect(opens).toBe(before);
+    await registry.onApplicationShutdown();
+  });
+});
+
+describe('SessionRegistry memory budget', () => {
+  const MIB = 1024 * 1024;
+  let open: jest.SpyInstance;
+  let opens = 0;
+
+  beforeEach(() => {
+    opens = 0;
+    open = jest.spyOn(Workspace, 'open').mockImplementation((async () => {
+      opens += 1;
+      return { accounts: [], lock: jest.fn().mockResolvedValue(undefined), close: jest.fn().mockResolvedValue(undefined) } as unknown as Workspace;
+    }) as never);
+  });
+
+  afterEach(() => open.mockRestore());
+
+  function build(budgetBytes: number, walletCounts: Record<string, number>): SessionRegistry {
+    const draft = {
+      tenants: {
+        acme: {
+          walletTotal: 0,
+          workspaces: Object.entries(walletCounts).map(([slug, walletCount]) => ({
+            slug, createdAt: new Date(0).toISOString(), walletCount,
+          })),
+        },
+      },
+    };
+    const state = {
+      close: async () => undefined,
+      tenant: () => draft.tenants.acme,
+      mutate: async <T>(fn: (value: typeof draft) => T): Promise<T> => fn(draft),
+    } as unknown as ServiceStateService;
+    return new SessionRegistry(
+      { dataRoot: '/tmp/session-registry-memory-test' } as Paths,
+      state,
+      { process: 8, leasesPerWorkspace: 64, memory: { budgetBytes, perWorkspaceBytes: 4 * MIB, perWalletBytes: 5 * 1024 } },
+      testStorage,
+    );
+  }
+
+  const tenant = tenantFixture(8);
+
+  it('refuses to open a workspace whose wallets would exceed the budget, before opening it', async () => {
+    const registry = build(30 * MIB, { 'desk-a': 1_000, 'desk-b': 5_000 });
+    await registry.create(tenant, 'desk-a', 'password', ['read']);
+    const before = opens;
+    await expect(registry.create(tenant, 'desk-b', 'password', ['read'])).rejects.toMatchObject({
+      code: 'TEE_SESSION_CAPACITY',
+      details: { scope: 'memory', limit: 30 * MIB, retryAfterSec: 30 },
+    });
+    expect(opens).toBe(before);
+    expect(registry.diagnostics().memory).toMatchObject({ budgetBytes: 30 * MIB, refusals: 1 });
+    await registry.onApplicationShutdown();
+  });
+
+  it('still admits another token on a workspace that is already open, and frees room when one closes', async () => {
+    const registry = build(30 * MIB, { 'desk-a': 1_000, 'desk-b': 5_000 });
+    const first = await registry.create(tenant, 'desk-a', 'password', ['read']);
+    await expect(registry.create(tenant, 'desk-a', 'password', ['read'])).resolves.toBeDefined();
+    await registry.destroy(first.session.sid);
+    await expect(registry.create(tenant, 'desk-b', 'password', ['read'])).resolves.toBeDefined();
+    await registry.onApplicationShutdown();
+  });
+
+  it('reports the wallet headroom left and refuses wallets beyond it', async () => {
+    const registry = build(10 * MIB, { 'desk-a': 0 });
+    await registry.create(tenant, 'desk-a', 'password', ['read']);
+    expect(registry.walletHeadroom()).toBe(Math.floor((6 * MIB) / 5120));
+    expect(() => registry.assertWalletHeadroom(registry.walletHeadroom() + 1)).toThrow(
+      expect.objectContaining({ code: 'TEE_SESSION_CAPACITY' }),
+    );
+    expect(() => registry.assertWalletHeadroom(registry.walletHeadroom())).not.toThrow();
     await registry.onApplicationShutdown();
   });
 });

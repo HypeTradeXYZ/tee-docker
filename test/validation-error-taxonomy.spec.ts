@@ -57,7 +57,7 @@ describe('validation error taxonomy', () => {
   it('classifies conditional PK input and wrong account kind before state mutation', async () => {
     const mutate = jest.fn();
     const requireAccount = jest.fn().mockResolvedValue({ organizationType: 'PK' });
-    const service = new AccountsService({ requireAccount, acquireCore: async () => () => undefined } as never, { mutate } as never, new AccountCreationLimiter(10_000, Date.now));
+    const service = new AccountsService({ requireAccount, acquireCore: async () => () => undefined, assertWalletHeadroom: () => undefined } as never, { mutate } as never, new AccountCreationLimiter(10_000, Date.now));
 
     await expect(service.create(session, tenant, {
       displayName: 'Valid account name',
@@ -77,7 +77,7 @@ describe('validation error taxonomy', () => {
     // the only coverage was fixtures that happened to keep passing.
     const mutate = jest.fn();
     const requireAccount = jest.fn().mockResolvedValue({ organizationType: 'HD' });
-    const service = new AccountsService({ requireAccount, acquireCore: async () => () => undefined } as never, { mutate } as never, new AccountCreationLimiter(10_000, Date.now));
+    const service = new AccountsService({ requireAccount, acquireCore: async () => () => undefined, assertWalletHeadroom: () => undefined } as never, { mutate } as never, new AccountCreationLimiter(10_000, Date.now));
 
     await expect(
       service.importPrivateKey(session, tenant, 'account-a', '0xabc'),
@@ -93,7 +93,7 @@ describe('validation error taxonomy', () => {
     async (organizationType) => {
       const mutate = jest.fn();
       const requireAccount = jest.fn().mockResolvedValue({ organizationType });
-      const service = new AccountsService({ requireAccount, acquireCore: async () => () => undefined } as never, { mutate } as never, new AccountCreationLimiter(10_000, Date.now));
+      const service = new AccountsService({ requireAccount, acquireCore: async () => () => undefined, assertWalletHeadroom: () => undefined } as never, { mutate } as never, new AccountCreationLimiter(10_000, Date.now));
 
       await expect(
         service.importPrivateKey(session, tenant, 'account-a', '0xabc'),
@@ -106,7 +106,7 @@ describe('validation error taxonomy', () => {
     // L-07. The flag is meaningless without a distinct password, and a
     // password without the flag would be silently ignored.
     const mutate = jest.fn();
-    const service = new AccountsService({ acquireCore: async () => () => undefined } as never, { mutate } as never, new AccountCreationLimiter(10_000, Date.now));
+    const service = new AccountsService({ acquireCore: async () => () => undefined, assertWalletHeadroom: () => undefined } as never, { mutate } as never, new AccountCreationLimiter(10_000, Date.now));
 
     await expect(service.create(session, tenant, {
       displayName: 'Valid account name',
@@ -137,7 +137,7 @@ describe('validation error taxonomy', () => {
       mutate: async <T>(fn: (value: typeof draft) => T): Promise<T> => fn(draft),
     };
     const registry = {
-      acquireCore: async () => () => undefined,
+      acquireCore: async () => () => undefined, assertWalletHeadroom: () => undefined,
       syncWalletCount: jest.fn().mockResolvedValue(undefined),
       markUnusable: jest.fn(),
       requireAccount: jest.fn(),
@@ -170,7 +170,7 @@ describe('validation error taxonomy', () => {
     // Otherwise the Cold Vault's only secret could be weaker than the password
     // guarding the workspace around it.
     const mutate = jest.fn();
-    const service = new AccountsService({ acquireCore: async () => () => undefined } as never, { mutate } as never, new AccountCreationLimiter(10_000, Date.now));
+    const service = new AccountsService({ acquireCore: async () => () => undefined, assertWalletHeadroom: () => undefined } as never, { mutate } as never, new AccountCreationLimiter(10_000, Date.now));
 
     await expect(service.create(session, tenant, {
       displayName: 'Valid account name',
