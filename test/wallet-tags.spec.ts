@@ -392,18 +392,101 @@ describe('seed-allocated', () => {
     };
     const sessions = { requireAccount: jest.fn(async () => account) };
     const buffer = new WalletBufferService(
-      { enabled: true, batchSize: 10, lowWatermark: 2 } as never,
+      { enabled: true, batchSize: 10, lowWatermark: 2, seedBudgetMs: 5_000 },
       sessions as never,
       {} as never,
       f.service,
       f.state,
     );
 
-    await expect(buffer.seedAllocated(f.session, 'account-a', 4)).resolves.toEqual({ allocated: 5, total: 6 });
+    await expect(buffer.seedAllocated(f.session, 'account-a', 4))
+      .resolves.toEqual({ allocated: 5, total: 6, complete: true });
     expect(wallets.slice(0, 4).map((w) => w.tags())).toEqual([
       ['sys:allocated'], ['sys:allocated'], ['vip', 'sys:allocated'], ['sys:allocated'],
     ]);
     expect(wallets.reduce((sum, w) => sum + w.writes().length, 0)).toBe(4);
     expect(f.state.mutate).not.toHaveBeenCalled();
+  });
+
+  /** An account whose wallets cost `markMs` of a fake clock per mark and whose lookup costs `lookupMs`, listed out of id order. */
+  function timedSeed(size: number, budgetMs: number, markMs: number, lookupMs = 0) {
+    const f = fixture();
+    let now = 0;
+    const marked: number[] = [];
+    const wallets = Array.from({ length: size }, (_, id) => {
+      const w = fixture([]);
+      const addTag = w.wallet.addTag.bind(w.wallet);
+      Object.assign(w.wallet, {
+        id,
+        addTag: async (tag: string) => {
+          now += markMs;
+          await addTag(tag);
+          marked.push(id);
+        },
+      });
+      return w;
+    });
+    const account = {
+      organizationType: 'HD',
+      wallets: Object.assign([...wallets].reverse().map((w) => w.wallet), { map: Array.prototype.map }),
+    };
+    const sessions = {
+      requireAccount: jest.fn(async () => {
+        now += lookupMs;
+        return account;
+      }),
+    };
+    const buffer = new WalletBufferService(
+      { enabled: true, batchSize: 10, lowWatermark: 2, seedBudgetMs: budgetMs },
+      sessions as never,
+      {} as never,
+      f.service,
+      f.state,
+      () => now,
+    );
+    return {
+      wallets,
+      marked,
+      seed: async (count: number) => {
+        const start = now;
+        const result = await buffer.seedAllocated(f.session, 'account-a', count);
+        return { result, heldMs: now - start };
+      },
+    };
+  }
+
+  it('stops before a mark that would overrun its budget, and the same call again continues in id order', async () => {
+    const t = timedSeed(8, 100, 30);
+
+    const first = await t.seed(7);
+    expect(first.result).toEqual({ allocated: 3, total: 8, complete: false });
+    expect(first.heldMs).toBeLessThanOrEqual(100);
+    const second = await t.seed(7);
+    expect(second.result).toEqual({ allocated: 6, total: 8, complete: false });
+    expect(second.heldMs).toBeLessThanOrEqual(100);
+    await expect(t.seed(7)).resolves.toEqual({ result: { allocated: 7, total: 8, complete: true }, heldMs: 30 });
+    await expect(t.seed(7)).resolves.toEqual({ result: { allocated: 7, total: 8, complete: true }, heldMs: 0 });
+
+    expect(t.marked).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    expect(t.wallets[7]!.tags()).toEqual([]);
+    expect(t.wallets.reduce((sum, w) => sum + w.writes().length, 0)).toBe(7);
+  });
+
+  it.each([
+    ['the account lookup alone used up the budget', 30, 150],
+    ['a single mark takes longer than the budget', 250, 0],
+  ])('still marks one wallet per call when %s, so re-calling always finishes', async (_case, markMs, lookupMs) => {
+    const t = timedSeed(4, 100, markMs, lookupMs);
+
+    await expect(t.seed(3)).resolves.toMatchObject({ result: { allocated: 1, total: 4, complete: false } });
+    await expect(t.seed(3)).resolves.toMatchObject({ result: { allocated: 2, total: 4, complete: false } });
+    await expect(t.seed(3)).resolves.toMatchObject({ result: { allocated: 3, total: 4, complete: true } });
+    expect(t.marked).toEqual([0, 1, 2]);
+  });
+
+  it('reports a zero count as complete without writing', async () => {
+    const t = timedSeed(2, 100, 30);
+    await expect(t.seed(0)).resolves.toEqual({ result: { allocated: 0, total: 2, complete: true }, heldMs: 0 });
+    expect(t.marked).toEqual([]);
   });
 });

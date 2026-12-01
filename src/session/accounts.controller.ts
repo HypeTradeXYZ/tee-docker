@@ -16,7 +16,7 @@ import { assertValidAccountSlug } from './account-slug';
 import { AccountsService } from './accounts.service';
 import { SessionRegistry, type Session } from './session.registry';
 import { WalletTagsService } from './wallet-tags.service';
-import { WalletBufferService } from './wallet-buffer.service';
+import { WalletBufferService, type SeedAllocatedResult } from './wallet-buffer.service';
 import { parseWalletId } from './wallet-id';
 import {
   accountView,
@@ -154,7 +154,7 @@ export class AccountsController {
     @CurrentSession() session: Session,
     @Param('slug') slug: string,
     @Body() body: unknown,
-  ): Promise<{ allocated: number; total: number }> {
+  ): Promise<SeedAllocatedResult> {
     const parsed = SeedAllocated.safeParse(body);
     if (!parsed.success) {
       throw new TeeError(

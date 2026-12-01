@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import type { Account, Wallet } from 'wative-core';
 import { TeeError } from '../common/tee-error';
 import type { Tenant } from '../config/schemas';
@@ -8,6 +8,17 @@ import { SessionRegistry, type Session } from './session.registry';
 import { WalletTagsService } from './wallet-tags.service';
 import { ALLOCATED_TAG } from './reserved-tags';
 import { BUFFER_CONFIG, type BufferConfig } from './buffer-config';
+
+/** Monotonic milliseconds for the seed-allocated budget, overridable in tests. */
+export const SEED_CLOCK = Symbol('tee-docker:seed-clock');
+export type SeedClock = () => number;
+
+/** One seed-allocated call's progress: `complete` is false when the time budget ran out first, and the same call again continues. */
+export interface SeedAllocatedResult {
+  readonly allocated: number;
+  readonly total: number;
+  readonly complete: boolean;
+}
 
 /**
  * Buffer mode: pre-derive wallets under a shared HD account and hand out the
@@ -24,6 +35,7 @@ import { BUFFER_CONFIG, type BufferConfig } from './buffer-config';
 export class WalletBufferService {
   private readonly logger = new Logger(WalletBufferService.name);
   readonly #replenishing = new Set<string>();
+  readonly #now: SeedClock;
 
   constructor(
     @Inject(BUFFER_CONFIG) private readonly config: BufferConfig,
@@ -31,7 +43,10 @@ export class WalletBufferService {
     private readonly accounts: AccountsService,
     private readonly walletTags: WalletTagsService,
     private readonly state: ServiceStateService,
-  ) {}
+    @Optional() @Inject(SEED_CLOCK) clock?: SeedClock,
+  ) {
+    this.#now = clock ?? (() => performance.now());
+  }
 
   async allocate(session: Session, tenant: Tenant, slug: string): Promise<Wallet> {
     const account = await this.sessions.requireAccount(session, slug);
@@ -52,11 +67,8 @@ export class WalletBufferService {
    * derive path's ordinals) can move to buffer mode without allocate re-issuing
    * a bound wallet. Idempotent. Runs inside the request mutex.
    */
-  async seedAllocated(
-    session: Session,
-    slug: string,
-    count: number,
-  ): Promise<{ allocated: number; total: number }> {
+  async seedAllocated(session: Session, slug: string, count: number): Promise<SeedAllocatedResult> {
+    const deadline = this.#now() + this.config.seedBudgetMs;
     const account = await this.sessions.requireAccount(session, slug);
     if (account.organizationType !== 'HD') {
       throw new TeeError('TEE_UNSUPPORTED_FOR_KIND', 'only an HD account has wallets to seed');
@@ -68,10 +80,20 @@ export class WalletBufferService {
         `count ${count} exceeds the ${wallets.length} wallet(s) in this account`,
       );
     }
-    for (const wallet of wallets.slice(0, count)) await this.walletTags.markReserved(wallet, ALLOCATED_TAG);
+    const requested = wallets.slice(0, count);
+    let marked = 0;
+    let longestMark = 0;
+    for (const wallet of requested.filter((w) => !isAllocated(w))) {
+      const started = this.#now();
+      if (marked > 0 && started + longestMark >= deadline) break;
+      await this.walletTags.markReserved(wallet, ALLOCATED_TAG);
+      longestMark = Math.max(longestMark, this.#now() - started);
+      marked += 1;
+    }
     return {
-      allocated: walletsOf(account).filter((w) => w.tags.includes(ALLOCATED_TAG)).length,
+      allocated: wallets.filter(isAllocated).length,
       total: wallets.length,
+      complete: requested.every(isAllocated),
     };
   }
 
@@ -129,4 +151,9 @@ export class WalletBufferService {
 /** Materialize the account's wallet collection as an array (it exposes .map). */
 function walletsOf(account: Account): Wallet[] {
   return account.wallets.map((wallet) => wallet);
+}
+
+/** Whether the wallet already carries the reserved allocation tag. */
+function isAllocated(wallet: Wallet): boolean {
+  return wallet.tags.includes(ALLOCATED_TAG);
 }

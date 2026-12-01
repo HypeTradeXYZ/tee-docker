@@ -121,7 +121,7 @@ describe('wallet buffer mode (BUFFER_SIZE=4)', () => {
 
     const seeded = await http()
       .post(`/v1/accounts/${legacy}/wallets/seed-allocated`).set(bearer()).send({ count: 4 }).expect(200);
-    expect(seeded.body).toEqual({ allocated: 4, total: 4 });
+    expect(seeded.body).toEqual({ allocated: 4, total: 4, complete: true });
 
     // A count beyond the account's wallet total is rejected, not clamped.
     await http().post(`/v1/accounts/${legacy}/wallets/seed-allocated`).set(bearer()).send({ count: 99 }).expect(400);
