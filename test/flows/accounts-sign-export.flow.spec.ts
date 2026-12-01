@@ -99,6 +99,40 @@ describe('accounts-sign-export-flow', () => {
       expect(wallets.body.wallets[0].addresses.length).toBeGreaterThan(0);
     });
 
+    it('pages the wallet list only when asked, leaving the unparameterised response unchanged', async () => {
+      const slug = (await http().get('/v1/accounts').set(bearer())).body.accounts[0].slug as string;
+      const list = (query: string) => http().get(`/v1/accounts/${slug}/wallets${query}`).set(bearer());
+      const full = await list('').expect(200);
+      expect(Object.keys(full.body)).toEqual(['wallets']);
+      expect((await list('?foo=1').expect(200)).text).toBe(full.text);
+      expect((await list('?__proto__=x').expect(200)).text).toBe(full.text);
+      const all = full.body.wallets as { id: number }[];
+      expect(all.length).toBeGreaterThanOrEqual(3);
+
+      const first = await list('?limit=2').expect(200);
+      expect(first.body.wallets).toEqual(all.slice(0, 2));
+      expect(first.body.total).toBe(all.length);
+      expect(first.body.nextAfter).toBe(all[1]!.id);
+
+      const walked: unknown[] = [];
+      let after: number | null = null;
+      do {
+        const page = await list(`?limit=2${after === null ? '' : `&after=${after}`}`).expect(200);
+        walked.push(...page.body.wallets);
+        after = page.body.nextAfter as number | null;
+      } while (after !== null);
+      expect(walked).toEqual(all);
+
+      const end = await list(`?after=${all[all.length - 1]!.id}`).expect(200);
+      expect(end.body).toEqual({ wallets: [], total: all.length, nextAfter: null });
+
+      for (const bad of ['limit=0', 'limit=1001', 'limit=abc', 'limit=0x10', 'limit=1e2', 'limit=1&limit=2', 'after=-1', 'after=1.5']) {
+        const res = await list(`?${bad}`);
+        expect([bad, res.status]).toEqual([bad, 400]);
+        expect(res.body.error.code).toBe('invalid_body');
+      }
+    });
+
     it('never leaks private key material in a wallet listing', async () => {
       const slug = (await http().get('/v1/accounts').set(bearer())).body.accounts[0].slug;
       const res = await http().get(`/v1/accounts/${slug}/wallets`).set(bearer()).expect(200);

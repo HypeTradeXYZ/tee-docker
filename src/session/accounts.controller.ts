@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
 import { TeeError } from '../common/tee-error';
 import { boundedArray } from '../common/bounded-array';
@@ -197,9 +197,18 @@ export class AccountsController {
   async wallets(
     @CurrentSession() session: Session,
     @Param('slug') slug: string,
-  ): Promise<{ wallets: WalletView[] }> {
+    @Query() query: unknown,
+  ): Promise<{ wallets: WalletView[]; total?: number; nextAfter?: number | null }> {
+    const page = walletPage(query);
     const account = await this.sessions.requireAccount(session, assertValidAccountSlug(slug));
-    return { wallets: account.wallets.map(walletView) };
+    if (!page) return { wallets: account.wallets.map(walletView) };
+    const remaining = account.wallets.filter((wallet) => wallet.id > page.after).sort((a, b) => a.id - b.id);
+    const wallets = remaining.slice(0, page.limit);
+    return {
+      wallets: wallets.map(walletView),
+      total: account.wallets.length,
+      nextAfter: remaining.length > page.limit ? wallets[wallets.length - 1]!.id : null,
+    };
   }
 
   @Get(':slug/wallets/:id/addresses')
@@ -242,4 +251,26 @@ export class AccountsController {
     await this.walletTags.replace(session, wallet, parsed.data.tags);
     return { wallet: walletView(wallet) };
   }
+}
+
+const DEFAULT_WALLET_PAGE = 100;
+const MAX_WALLET_PAGE = 1000;
+
+/** Opt-in wallet paging read from the caller's own `limit` and `after` keys only; with neither present the full list is returned unchanged. */
+function walletPage(query: unknown): { limit: number; after: number } | undefined {
+  const source = (typeof query === 'object' && query !== null ? query : {}) as Record<string, unknown>;
+  const hasLimit = Object.hasOwn(source, 'limit');
+  const hasAfter = Object.hasOwn(source, 'after');
+  if (!hasLimit && !hasAfter) return undefined;
+  const limit = hasLimit ? pageNumber(source.limit, /^[1-9]\d{0,3}$/) : DEFAULT_WALLET_PAGE;
+  const after = hasAfter ? pageNumber(source.after, /^(0|[1-9]\d{0,15})$/) : -1;
+  if (limit === undefined || limit > MAX_WALLET_PAGE || after === undefined || !Number.isSafeInteger(after)) {
+    throw new TeeError('TEE_INVALID_BODY', 'query must be { limit?, after? } with limit 1-1000 and after a wallet id');
+  }
+  return { limit, after };
+}
+
+/** A single decimal string matching `pattern`; arrays and other shapes are refused. */
+function pageNumber(value: unknown, pattern: RegExp): number | undefined {
+  return typeof value === 'string' && pattern.test(value) ? Number(value) : undefined;
 }
