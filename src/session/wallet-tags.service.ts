@@ -5,13 +5,7 @@ import type { WalletTagRecovery } from '../config/schemas';
 import type { Session } from './session.registry';
 import { isReservedTag, reservedTags } from './reserved-tags';
 
-/**
- * Replaces wallet tags with a durable old-value recovery record.
- *
- * wative-core 2.5.1 persists clear/add operations individually. The journal
- * makes an interrupted sequence recoverable before a new session is
- * published, while ordinary failures compensate immediately.
- */
+/** Writes only the wallet tags that change, under a durable old-value recovery record so an interrupted sequence is undone on reopen. */
 @Injectable()
 export class WalletTagsService {
   private readonly logger = new Logger(WalletTagsService.name);
@@ -36,9 +30,14 @@ export class WalletTagsService {
     await this.writeTags(session, wallet, [...wallet.tags, tag]);
   }
 
+  async markReserved(wallet: Wallet, tag: string): Promise<void> {
+    if (!wallet.tags.includes(tag)) await wallet.addTag(tag);
+  }
+
   private async writeTags(session: Session, wallet: Wallet, desired: readonly string[]): Promise<void> {
     const oldTags = [...wallet.tags];
-    if (sameTags(oldTags, desired)) return;
+    const plan = planTags(oldTags, desired);
+    if (isEmptyPlan(plan)) return;
 
     const recovery: WalletTagRecovery = {
       accountSlug: String(wallet._account.slug),
@@ -48,12 +47,10 @@ export class WalletTagsService {
     await this.writeRecovery(session, recovery);
 
     try {
-      await replaceAndConfirm(wallet, desired);
+      await applyTagPlan(wallet, plan);
     } catch (operationError) {
       try {
-        // Always rebuild from scratch. A provider may commit a write and then
-        // throw while core restores only its in-memory snapshot.
-        await replaceAndConfirm(wallet, oldTags);
+        await restoreTags(wallet, oldTags);
       } catch (rollbackError) {
         session.unusable = true;
         throw new AggregateError(
@@ -107,7 +104,7 @@ export class WalletTagsService {
       return;
     }
 
-    await replaceAndConfirm(wallet, recovery.oldTags);
+    await applyTagPlan(wallet, planTags([...wallet.tags], recovery.oldTags));
     await this.clearRecovery(session);
   }
 
@@ -162,11 +159,50 @@ export async function normalizeWalletTags(tags: readonly string[]): Promise<read
   return [...validator.tags];
 }
 
-async function replaceAndConfirm(wallet: Wallet, tags: readonly string[]): Promise<void> {
-  await wallet.clearTags();
-  for (const tag of tags) await wallet.addTag(tag);
-  // Confirm one final full-account snapshot after the multi-step mutation.
-  await wallet._account._persist();
+/** The core calls that turn one tag list into another; each call is one atomic account write. */
+export interface TagPlan {
+  readonly clear: boolean;
+  readonly remove: readonly string[];
+  readonly add: readonly string[];
+}
+
+/** Only what changes: kept reserved tags are never touched, the caller-visible order ends as requested, and a full rebuild is used only when cheaper and no reserved tag is kept. */
+export function planTags(current: readonly string[], desired: readonly string[]): TagPlan {
+  const wanted = new Set(desired);
+  const present = new Set(current);
+  const remove = current.filter((tag) => !wanted.has(tag));
+  let add = desired.filter((tag) => !present.has(tag));
+  const keptCaller = current.filter((tag) => wanted.has(tag) && !isReservedTag(tag));
+  const desiredCaller = desired.filter((tag) => !isReservedTag(tag));
+  const predicted = [...keptCaller, ...add.filter((tag) => !isReservedTag(tag))];
+  if (!sameTags(predicted, desiredCaller)) {
+    let keep = 0;
+    while (keep < keptCaller.length && keptCaller[keep] === desiredCaller[keep]) keep += 1;
+    remove.push(...keptCaller.slice(keep));
+    add = [...desiredCaller.slice(keep), ...add.filter((tag) => isReservedTag(tag))];
+  }
+  const keepsReserved = current.some((tag) => isReservedTag(tag) && wanted.has(tag));
+  if (!keepsReserved && 1 + desired.length < remove.length + add.length) {
+    return { clear: true, remove: [], add: [...new Set(desired)] };
+  }
+  return { clear: false, remove, add };
+}
+
+function isEmptyPlan(plan: TagPlan): boolean {
+  return !plan.clear && plan.remove.length === 0 && plan.add.length === 0;
+}
+
+async function applyTagPlan(wallet: Wallet, plan: TagPlan): Promise<void> {
+  if (plan.clear) await wallet.clearTags();
+  for (const tag of plan.remove) await wallet.removeTag(tag);
+  for (const tag of plan.add) await wallet.addTag(tag);
+}
+
+/** Undo a failed write from whatever core kept in memory; when that already matches, persist it anyway, since a write may have committed before it threw. */
+async function restoreTags(wallet: Wallet, oldTags: readonly string[]): Promise<void> {
+  const plan = planTags([...wallet.tags], oldTags);
+  if (isEmptyPlan(plan)) await wallet._account._persist();
+  else await applyTagPlan(wallet, plan);
 }
 
 function sameTags(left: readonly string[], right: readonly string[]): boolean {

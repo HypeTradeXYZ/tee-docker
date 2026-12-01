@@ -68,10 +68,7 @@ export class WalletBufferService {
         `count ${count} exceeds the ${wallets.length} wallet(s) in this account`,
       );
     }
-    // Sequential: each tag write is a complete journaled mutation on the handle.
-    for (const wallet of wallets.slice(0, count)) {
-      await this.walletTags.setReservedTag(session, wallet, ALLOCATED_TAG);
-    }
+    for (const wallet of wallets.slice(0, count)) await this.walletTags.markReserved(wallet, ALLOCATED_TAG);
     return {
       allocated: walletsOf(account).filter((w) => w.tags.includes(ALLOCATED_TAG)).length,
       total: wallets.length,
