@@ -48,9 +48,10 @@ services:
     # through when set and leaves the variable UNDEFINED when not. The mapping
     # form "${VAR}" would instead inject an empty string, which would override
     # a value Dokploy had already placed in the container. Every other value
-    # here is a literal; the sole interpolation is the TEE_API_HOST override in
-    # the Traefik labels below, which carries a default and so cannot fail the
-    # parse. Nothing in this file requires a variable to be set to deploy.
+    # here is a literal. The only interpolations are TEE_API_HOST and
+    # TEE_TLS_CERT_RESOLVER in the Traefik labels below; both carry a default
+    # and so cannot fail the parse. Nothing in this file requires a variable to
+    # be set to deploy.
     environment:
       # Hard boot requirement, minimum 16 bytes. Every tenant's secretHash is
       # computed under it, so changing it invalidates all of them at once.
