@@ -58,6 +58,7 @@ describe('admin limits flow', () => {
         unlockedWorkspacesCap: expect.any(Number),
         durableLeases: expect.any(Number),
       }),
+      ledger: { restartRequired: false },
     });
     expect(res.body.uptimeSec).toBeGreaterThanOrEqual(0);
   });

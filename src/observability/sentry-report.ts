@@ -227,6 +227,16 @@ export async function reportFatal(event: string, reason: unknown, lockFailures: 
   }
 }
 
+/** Alert, at fatal level, that the quota ledger can no longer commit; the process deliberately stays up, so this is the signal a human must act on. */
+export function reportLedgerPoisoned(failure: unknown): void {
+  try {
+    if (!sentryActive()) return;
+    captureIsolated({ [CAPTURE_TAG]: 'background', site: 'ledger-poisoned' }, sanitizeForCapture(failure), 'fatal', true, 'tee.ledger');
+  } catch {
+    return;
+  }
+}
+
 /** Report a refused boot; the ledger lock is released first, so this only costs exit latency. */
 export async function reportBootFailure(failure: unknown): Promise<void> {
   try {

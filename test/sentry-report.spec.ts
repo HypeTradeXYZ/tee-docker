@@ -5,6 +5,7 @@ import {
   reportBackgroundFailure,
   reportBootFailure,
   reportFatal,
+  reportLedgerPoisoned,
   reportServerError,
   resetReportingState,
   sanitizeForCapture,
@@ -173,6 +174,17 @@ describe('reporting while Sentry is initialised', () => {
     expect(event.tags).toMatchObject({ 'tee.capture': 'boot' });
     expect(JSON.stringify(envelopes)).not.toContain('ak_live');
     expect(values(event).some((value) => /\[h:[0-9a-f]{12}\]/.test(value))).toBe(true);
+  });
+
+  it('reports a poisoned ledger at fatal level without the storage path its cause carried', async () => {
+    const cause = Object.assign(new Error(`EIO: i/o error, rename '${STORAGE_PATH}'`), { code: 'EIO' });
+    reportLedgerPoisoned(new Error('service state commit outcome is indeterminate; restart required', { cause }));
+    await Sentry.flush(1000);
+    const [event] = events();
+    expect(event.level).toBe('fatal');
+    expect(event.tags).toMatchObject({ 'tee.capture': 'background', site: 'ledger-poisoned' });
+    expect(values(event).join()).toContain('restart required');
+    expect(JSON.stringify(envelopes)).not.toContain('treasury.db');
   });
 
   it('rate-caps a flood of the same failure code', async () => {

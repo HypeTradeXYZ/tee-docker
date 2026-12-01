@@ -421,6 +421,8 @@ describe('ServiceStateService durable ledger', () => {
       },
     };
     const service = openState(fs);
+    const poisoned = jest.fn();
+    service.onPoisoned(poisoned);
     await setTotal(service, 1);
     const confirmed = readFileSync(paths.stateFile, 'utf8');
     failBackupRename = true;
@@ -428,6 +430,10 @@ describe('ServiceStateService durable ledger', () => {
     await expect(setTotal(service, 2)).rejects.toThrow('injected backup rename failure');
     expect(readFileSync(paths.stateFile, 'utf8')).toBe(confirmed);
     expect(service.tenant('acme').walletTotal).toBe(1);
+    // A safe pre-commit failure is not an indeterminate one: no alarm.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(service.isPoisoned()).toBe(false);
+    expect(poisoned).not.toHaveBeenCalled();
 
     await setTotal(service, 3);
     expect(service.tenant('acme').walletTotal).toBe(3);
@@ -451,11 +457,18 @@ describe('ServiceStateService durable ledger', () => {
       },
     };
     const service = openState(fs);
+    const poisoned = jest.fn();
+    service.onPoisoned(poisoned);
+    expect(service.isPoisoned()).toBe(false);
     inject = true;
 
     await expect(setTotal(service, 1)).rejects.toThrow('outcome is indeterminate');
     expect(() => service.tenant('acme')).toThrow('outcome is indeterminate');
     await expect(setTotal(service, 2)).rejects.toThrow('outcome is indeterminate');
+    expect(service.isPoisoned()).toBe(true);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(poisoned).toHaveBeenCalledTimes(1);
+    expect(String(poisoned.mock.calls[0]?.[0])).toContain('outcome is indeterminate');
 
     await closeState(service);
     const restarted = openState();
@@ -474,12 +487,23 @@ describe('ServiceStateService durable ledger', () => {
       },
     };
     const service = openState(fs);
+    const throwing = jest.fn(() => {
+      throw new Error('alarm failed');
+    });
+    service.onPoisoned(throwing);
     inject = true;
 
     await expect(setTotal(service, 1)).rejects.toThrow('outcome is indeterminate');
     expect(() => service.tenant('acme')).toThrow('outcome is indeterminate');
     await expect(setTotal(service, 2)).rejects.toThrow('outcome is indeterminate');
     expect(readState().tenants.acme.walletTotal).toBe(1);
+    // A throwing alarm is contained, and a late subscriber still hears it once.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(throwing).toHaveBeenCalledTimes(1);
+    const late = jest.fn();
+    service.onPoisoned(late);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(late).toHaveBeenCalledTimes(1);
 
     await closeState(service);
     const restarted = openState();

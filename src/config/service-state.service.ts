@@ -98,6 +98,7 @@ export class ServiceStateService {
   #state: ServiceState;
   #queue: Promise<unknown> = Promise.resolve();
   #poisoned: Error | null = null;
+  readonly #poisonListeners: ((error: Error) => void)[] = [];
   #closing = false;
   #closePromise: Promise<void> | null = null;
 
@@ -216,6 +217,17 @@ export class ServiceStateService {
     return run;
   }
 
+  /** True once a commit's outcome became indeterminate: every later ledger operation fails until the process restarts. */
+  isPoisoned(): boolean {
+    return this.#poisoned !== null;
+  }
+
+  /** Call `listener` once when the ledger is poisoned, deferred out of the failing commit, with any throw contained. */
+  onPoisoned(listener: (error: Error) => void): void {
+    if (this.#poisoned) notifyLater(listener, this.#poisoned);
+    else this.#poisonListeners.push(listener);
+  }
+
   /** Drain queued state work and release the lifetime single-process lock. */
   close(): Promise<void> {
     if (this.#closePromise) return this.#closePromise;
@@ -259,6 +271,7 @@ export class ServiceStateService {
         this.#poisoned = new Error('service state commit outcome is indeterminate; restart required', {
           cause: error,
         });
+        for (const listener of this.#poisonListeners.splice(0)) notifyLater(listener, this.#poisoned);
         throw this.#poisoned;
       }
       throw error;
@@ -273,6 +286,16 @@ export class ServiceStateService {
   #assertNotPoisoned(): void {
     if (this.#poisoned) throw this.#poisoned;
   }
+}
+
+function notifyLater(listener: (error: Error) => void, error: Error): void {
+  setImmediate(() => {
+    try {
+      listener(error);
+    } catch {
+      return;
+    }
+  });
 }
 
 function stateFiles(paths: Paths): StateFiles {

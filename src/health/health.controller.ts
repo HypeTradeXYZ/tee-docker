@@ -1,25 +1,28 @@
 import { Controller, Get, Res } from '@nestjs/common';
 import type { Response } from 'express';
+import { ServiceStateService } from '../config/service-state.service';
 import { ShutdownState } from './shutdown.state';
+
+interface HealthBody {
+  status: 'ok' | 'shutting_down';
+  ledger?: 'restart_required';
+}
 
 @Controller('health')
 export class HealthController {
-  constructor(private readonly lifecycle: ShutdownState) {}
+  constructor(
+    private readonly lifecycle: ShutdownState,
+    private readonly state: ServiceStateService,
+  ) {}
 
-  /**
-   * Liveness only. Deliberately says nothing about tenants, workspaces, or
-   * session counts — this endpoint is typically the one left unauthenticated.
-   *
-   * Once graceful shutdown has begun it answers 503, so a liveness probe cycles
-   * a process whose drain has hung rather than leaving it healthy but unable to
-   * unlock a workspace. Only the probe's verdict changes; nothing else is read.
-   */
+  /** Unauthenticated liveness with no tenant or session data: 503 once shutdown begins; a poisoned ledger is named but stays 200, as a restart revokes every durable key. */
   @Get()
-  check(@Res({ passthrough: true }) res: Response): { status: 'ok' | 'shutting_down' } {
+  check(@Res({ passthrough: true }) res: Response): HealthBody {
+    const ledger: Pick<HealthBody, 'ledger'> = this.state.isPoisoned() ? { ledger: 'restart_required' } : {};
     if (this.lifecycle.isShuttingDown()) {
       res.status(503);
-      return { status: 'shutting_down' };
+      return { status: 'shutting_down', ...ledger };
     }
-    return { status: 'ok' };
+    return { status: 'ok', ...ledger };
   }
 }

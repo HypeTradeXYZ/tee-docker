@@ -1,6 +1,7 @@
 import request from 'supertest';
 import { DEFAULT_TENANT, authHeaders, boot, type Harness } from '../harness/boot';
 import { ShutdownState } from '../../src/health/shutdown.state';
+import { ServiceStateService } from '../../src/config/service-state.service';
 
 const ALLOWED = 'https://app.example.com';
 const OTHER = 'https://evil.example.com';
@@ -215,7 +216,21 @@ describe('cors-flow', () => {
     // probe never cycled a process that could no longer mint. Once shutdown
     // begins the probe must fail. beforeApplicationShutdown is invoked directly
     // so the test does not depend on real signal delivery.
-    it('answers 503 once graceful shutdown has begun, so a probe cycles it', async () => {
+    // A poisoned ledger fails every write until restart, but open sessions still
+    // sign. Failing the probe would make the proxy drop all traffic, and a
+    // restart revokes every durable key, so the probe stays green and says so.
+    it('names a poisoned ledger without failing the probe', async () => {
+      const state = harness.app.get(ServiceStateService);
+      const spy = jest.spyOn(state, 'isPoisoned').mockReturnValue(true);
+      try {
+        const res = await http().get('/v1/health').expect(200);
+        expect(res.body).toEqual({ status: 'ok', ledger: 'restart_required' });
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('answers 503 once graceful shutdown has begun', async () => {
       harness.app.get(ShutdownState).beforeApplicationShutdown();
       const res = await http().get('/v1/health').expect(503);
       expect(res.body).toEqual({ status: 'shutting_down' });

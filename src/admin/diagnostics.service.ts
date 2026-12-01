@@ -4,6 +4,7 @@ import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks';
 import { SessionRegistry, type SessionRegistryDiagnostics } from '../session/session.registry';
 import { ActivityLog, type ActivityStats } from '../observability/activity-log.service';
 import { BUFFER_CONFIG, type BufferConfig } from '../session/buffer-config';
+import { ServiceStateService } from '../config/service-state.service';
 
 const CORE_VERSION = (require('wative-core/package.json') as { version?: unknown }).version;
 
@@ -24,6 +25,8 @@ export interface DiagnosticsSnapshot {
   readonly sessions: SessionRegistryDiagnostics;
   readonly activity: ActivityStats;
   readonly buffer: BufferSnapshot;
+  /** True once the quota ledger can no longer commit; the process keeps serving open sessions until restarted. */
+  readonly ledger: { readonly restartRequired: boolean };
 }
 
 /** Whether wallet buffer mode is on and at what dials. */
@@ -51,6 +54,7 @@ export class DiagnosticsService {
     private readonly sessions: SessionRegistry,
     private readonly activity: ActivityLog,
     @Inject(BUFFER_CONFIG) private readonly buffer: BufferConfig,
+    private readonly state: ServiceStateService,
   ) {
     this.loop.enable();
   }
@@ -78,6 +82,7 @@ export class DiagnosticsService {
         batchSize: this.buffer.batchSize,
         lowWatermark: this.buffer.lowWatermark,
       },
+      ledger: { restartRequired: this.state.isPoisoned() },
     };
   }
 }
