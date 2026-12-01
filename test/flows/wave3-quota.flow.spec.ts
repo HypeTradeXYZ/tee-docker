@@ -1,3 +1,4 @@
+import { Account } from 'wative-core';
 import request from 'supertest';
 import {
   authHeaders,
@@ -299,6 +300,26 @@ describe('wave-3 memory budget', () => {
       await http().post('/v1/sign/message').set(bearer(token)).send({ address, message: 'still signing' }).expect(200);
     } finally {
       await harness.close();
+    }
+  });
+});
+
+describe('wave-3 chunked derivation', () => {
+  it('derives in small chunks so other workspaces can run between them', async () => {
+    const started = await listeningHarness(100);
+    const derive = jest.spyOn(Account.prototype, 'deriveWallets');
+    try {
+      await createWorkspace(started.http, 'desk-k');
+      const token = await mint(started.http, 'desk-k');
+      const slug = (await started.http.post('/v1/accounts').set(bearer(token))
+        .send({ displayName: 'Chunked', kind: 'HD' }).expect(201)).body.account.slug as string;
+      await started.http.post(`/v1/accounts/${slug}/wallets`).set(bearer(token)).send({ count: 25 }).expect(201);
+      expect(derive).toHaveBeenCalledWith(25, expect.objectContaining({ chunkSize: 10 }));
+      const wallets = await started.http.get(`/v1/accounts/${slug}/wallets`).set(bearer(token)).expect(200);
+      expect(wallets.body.wallets).toHaveLength(26);
+    } finally {
+      derive.mockRestore();
+      await started.harness.close();
     }
   });
 });

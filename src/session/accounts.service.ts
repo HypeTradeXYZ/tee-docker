@@ -11,6 +11,8 @@ import { AccountCreationLimiter } from './account-creation-limiter';
 import type { CoreMode } from './core-admission';
 
 const ACCOUNT_PASSWORD_POLICY = new PasswordPolicy();
+/** Wallets derived between event-loop yields: a 500-wallet derive blocks other workspaces for ~100 ms at a time instead of ~3 s. */
+const DERIVE_CHUNK_SIZE = 10;
 
 export interface CreateAccountInput {
   displayName: string;
@@ -132,7 +134,7 @@ export class AccountsService {
 
     return this.mutateWalletIncrease(session, tenant, count, async () => {
       const before = account.wallets.length;
-      const result = await account.deriveWallets(count);
+      const result = await account.deriveWallets(count, { chunkSize: DERIVE_CHUNK_SIZE });
       indexNewWallets(session.handle, account, before);
       return result;
     }, undefined, mode);
