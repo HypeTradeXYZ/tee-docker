@@ -51,6 +51,7 @@
     "TEE_SESSION_CAPACITY": { "status": 429, "code": "session_capacity_exceeded", "exposeDetails": true },
     "TEE_ACCOUNT_UNLOCK_RATE": { "status": 429, "code": "account_unlock_rate_limited", "exposeDetails": true },
     "TEE_WORKSPACE_CREATE_RATE": { "status": 429, "code": "workspace_creation_rate_limited", "exposeDetails": true },
+    "TEE_ACCOUNT_CREATE_RATE": { "status": 429, "code": "account_creation_rate_limited", "exposeDetails": true },
     "TEE_WORKSPACE_RECREATE_COOLDOWN": { "status": 429, "code": "workspace_recreation_cooldown", "exposeDetails": true },
     "TEE_CHAIN_ID_MISMATCH": { "status": 400, "code": "chain_id_mismatch" },
     "TEE_ADMIN_DENIED": { "status": 401, "code": "admin_denied" },

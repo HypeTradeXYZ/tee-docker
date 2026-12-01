@@ -145,3 +145,27 @@ describe('weak workspace passwords', () => {
     open.mockRestore();
   });
 });
+
+describe('account creation rate limit', () => {
+  it('refuses a third account creation within the minute with a retry-after, leaving the quota untouched', async () => {
+    const h = await boot({ env: { TEE_ACCOUNT_CREATE_RATE_LIMIT: '2' } });
+    try {
+      const http = () => request(h.app.getHttpServer());
+      await http().post('/v1/workspaces').set(authHeaders()).send({ slug: 'desk-a', password: PASSWORD }).expect(201);
+      const token = (await http().post('/v1/auth/token').set(authHeaders())
+        .send({ workspace: 'desk-a', password: PASSWORD }).expect(201)).body.token as string;
+      const create = (displayName: string) =>
+        http().post('/v1/accounts').set({ authorization: `Bearer ${token}` }).send({ displayName, kind: 'HD' });
+      await create('First').expect(201);
+      await create('Second').expect(201);
+      const used = (await http().get('/v1/quota').set(authHeaders()).expect(200)).body.wallets.used as number;
+
+      const limited = await create('Third').expect(429);
+      expect(limited.body.error).toMatchObject({ code: 'account_creation_rate_limited' });
+      expect(Number(limited.headers['retry-after'])).toBeGreaterThan(0);
+      expect((await http().get('/v1/quota').set(authHeaders()).expect(200)).body.wallets.used).toBe(used);
+    } finally {
+      await h.close();
+    }
+  });
+});

@@ -121,7 +121,7 @@ describe('error-map', () => {
     //   TEE_SCOPE_DENIED   -> names which scope the token lacks
     //   TEE_SESSION_CAPACITY -> names only the exhausted scope and configured limit
     //   TEE_ACCOUNT_UNLOCK_RATE -> names only a finite retry delay
-    //   workspace creation/cooldown limits -> name only a finite retry delay
+    //   workspace and account creation/cooldown limits -> name only a finite retry delay
     //   TEE_ADMIN_RATE -> names only a finite retry delay
     //   TEE_LIMIT_NOT_RAISED -> names the limit, its configured value and the
     //     requested one. The configured value is already published to the
@@ -136,6 +136,7 @@ describe('error-map', () => {
         'TEE_SESSION_CAPACITY',
         'TEE_ACCOUNT_UNLOCK_RATE',
         'TEE_WORKSPACE_CREATE_RATE',
+        'TEE_ACCOUNT_CREATE_RATE',
         'TEE_WORKSPACE_RECREATE_COOLDOWN',
         'TEE_ADMIN_RATE',
         'TEE_LIMIT_NOT_RAISED',

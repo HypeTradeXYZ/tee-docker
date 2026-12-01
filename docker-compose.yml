@@ -85,6 +85,7 @@ services:
       - TEE_MAX_API_KEYS_PER_WALLET=4
       - TEE_MINT_RATE_LIMIT=10
       - TEE_WORKSPACE_CREATE_RATE_LIMIT=10
+      - TEE_ACCOUNT_CREATE_RATE_LIMIT=10
       - TEE_WORKSPACE_RECREATE_COOLDOWN_SEC=60
 
       # Wallet buffer mode. Bare name so it inherits from Dokploy's Environment

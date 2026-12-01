@@ -8,6 +8,7 @@ import { SignController } from '../src/session/sign.controller';
 import { WorkspaceController } from '../src/session/workspace.controller';
 import { WorkspacesController } from '../src/workspaces/workspaces.controller';
 import { parseNetworkSelector } from '../src/session/network-selector';
+import { AccountCreationLimiter } from '../src/session/account-creation-limiter';
 
 const SRC = join(__dirname, '../src');
 
@@ -56,7 +57,7 @@ describe('validation error taxonomy', () => {
   it('classifies conditional PK input and wrong account kind before state mutation', async () => {
     const mutate = jest.fn();
     const requireAccount = jest.fn().mockResolvedValue({ organizationType: 'PK' });
-    const service = new AccountsService({ requireAccount } as never, { mutate } as never);
+    const service = new AccountsService({ requireAccount } as never, { mutate } as never, new AccountCreationLimiter(10_000, Date.now));
 
     await expect(service.create(session, tenant, {
       displayName: 'Valid account name',
@@ -76,7 +77,7 @@ describe('validation error taxonomy', () => {
     // the only coverage was fixtures that happened to keep passing.
     const mutate = jest.fn();
     const requireAccount = jest.fn().mockResolvedValue({ organizationType: 'HD' });
-    const service = new AccountsService({ requireAccount } as never, { mutate } as never);
+    const service = new AccountsService({ requireAccount } as never, { mutate } as never, new AccountCreationLimiter(10_000, Date.now));
 
     await expect(
       service.importPrivateKey(session, tenant, 'account-a', '0xabc'),
@@ -92,7 +93,7 @@ describe('validation error taxonomy', () => {
     async (organizationType) => {
       const mutate = jest.fn();
       const requireAccount = jest.fn().mockResolvedValue({ organizationType });
-      const service = new AccountsService({ requireAccount } as never, { mutate } as never);
+      const service = new AccountsService({ requireAccount } as never, { mutate } as never, new AccountCreationLimiter(10_000, Date.now));
 
       await expect(
         service.importPrivateKey(session, tenant, 'account-a', '0xabc'),
@@ -105,7 +106,7 @@ describe('validation error taxonomy', () => {
     // L-07. The flag is meaningless without a distinct password, and a
     // password without the flag would be silently ignored.
     const mutate = jest.fn();
-    const service = new AccountsService({} as never, { mutate } as never);
+    const service = new AccountsService({} as never, { mutate } as never, new AccountCreationLimiter(10_000, Date.now));
 
     await expect(service.create(session, tenant, {
       displayName: 'Valid account name',
@@ -141,7 +142,7 @@ describe('validation error taxonomy', () => {
       requireAccount: jest.fn(),
       recordAccountExposure: jest.fn(),
     };
-    const service = new AccountsService(registry as never, state as never);
+    const service = new AccountsService(registry as never, state as never, new AccountCreationLimiter(10_000, Date.now));
     const session = {
       tenantId: 'acme',
       workspaceSlug: 'desk-a',
@@ -168,7 +169,7 @@ describe('validation error taxonomy', () => {
     // Otherwise the Cold Vault's only secret could be weaker than the password
     // guarding the workspace around it.
     const mutate = jest.fn();
-    const service = new AccountsService({} as never, { mutate } as never);
+    const service = new AccountsService({} as never, { mutate } as never, new AccountCreationLimiter(10_000, Date.now));
 
     await expect(service.create(session, tenant, {
       displayName: 'Valid account name',

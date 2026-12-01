@@ -7,6 +7,7 @@ import { SessionRegistry, type Session } from './session.registry';
 import { normalizeAccountDisplayName } from './account-display-name';
 import { hasDamagedAccounts } from './damaged-accounts';
 import { forgetAccount, indexNewWallets } from './signer-index';
+import { AccountCreationLimiter } from './account-creation-limiter';
 
 const ACCOUNT_PASSWORD_POLICY = new PasswordPolicy();
 
@@ -29,6 +30,7 @@ export class AccountsService {
   constructor(
     private readonly sessions: SessionRegistry,
     private readonly state: ServiceStateService,
+    private readonly creationLimiter: AccountCreationLimiter,
   ) {}
 
   async create(session: Session, tenant: Tenant, input: CreateAccountInput): Promise<Account> {
@@ -56,6 +58,7 @@ export class AccountsService {
       throw new TeeError('TEE_INVALID_BODY', 'wordCount applies only to a generated mnemonic');
     }
 
+    const refund = this.creationLimiter.admit(tenant.id);
     return this.mutateWalletIncrease(
       session,
       tenant,
@@ -96,6 +99,7 @@ export class AccountsService {
         }
         return account;
       },
+      refund,
     );
   }
 
@@ -198,8 +202,14 @@ export class AccountsService {
     tenant: Tenant,
     adding: number,
     mutate: () => Promise<T>,
+    refundBeforeCore?: () => void,
   ): Promise<T> {
-    await this.reserveWallets(session, tenant, adding);
+    try {
+      await this.reserveWallets(session, tenant, adding);
+    } catch (error) {
+      refundBeforeCore?.();
+      throw error;
+    }
 
     let result: T;
     try {

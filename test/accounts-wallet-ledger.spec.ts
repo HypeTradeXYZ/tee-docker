@@ -5,6 +5,7 @@ import type { ServiceStateService } from '../src/config/service-state.service';
 import { AccountsService } from '../src/session/accounts.service';
 import { SessionRegistry } from '../src/session/session.registry';
 import { WorkspaceStorageService } from '../src/workspaces/workspace-storage.service';
+import { AccountCreationLimiter } from '../src/session/account-creation-limiter';
 
 const testStorage = {
   assertExisting: async () => ({ device: 1, inode: 1, realPath: '/test/workspace' }),
@@ -40,7 +41,7 @@ describe('account display-name admission', () => {
       const create = jest.fn();
       const state = { mutate: jest.fn() } as unknown as ServiceStateService;
       const sessions = { recordAccountExposure: jest.fn() } as unknown as SessionRegistry;
-      const service = new AccountsService(sessions, state);
+      const service = new AccountsService(sessions, state, new AccountCreationLimiter(10_000, Date.now));
       const session = {
         unusable: false,
         handle: { accounts: Object.assign([], { create }) },
@@ -79,7 +80,7 @@ describe('account display-name admission', () => {
       syncWalletCount: jest.fn(async () => undefined),
       markUnusable: jest.fn(),
     } as unknown as SessionRegistry;
-    const service = new AccountsService(sessions, state);
+    const service = new AccountsService(sessions, state, new AccountCreationLimiter(10_000, Date.now));
     const session = {
       tenantId: 'acme', workspaceSlug: 'desk-a', password: 'password', unusable: false,
       handle: { accounts: Object.assign([], { create }) },
@@ -153,7 +154,7 @@ describe('wallet ledger serialization', () => {
       { process: 2, leasesPerWorkspace: 2 },
       testStorage,
     );
-    const service = new AccountsService(registry, state);
+    const service = new AccountsService(registry, state, new AccountCreationLimiter(10_000, Date.now));
     const { session } = await registry.create(tenant, 'desk-a', 'password', ['write']);
 
     const first = registry.withSession(session, () =>
@@ -249,7 +250,7 @@ describe('wallet ledger serialization', () => {
       { process: 2, leasesPerWorkspace: 2 },
       testStorage,
     );
-    const service = new AccountsService(registry, state);
+    const service = new AccountsService(registry, state, new AccountCreationLimiter(10_000, Date.now));
     const initial = await registry.create(tenant, 'desk-a', 'password', ['write']);
     initial.session.accounts.set('vault', { state: 'live', expiresAt: Date.now() + 60_000 });
 
@@ -322,7 +323,7 @@ describe('wallet ledger serialization', () => {
       { process: 2, leasesPerWorkspace: 2 },
       testStorage,
     );
-    const service = new AccountsService(registry, state);
+    const service = new AccountsService(registry, state, new AccountCreationLimiter(10_000, Date.now));
     const initial = await registry.create(tenant, 'desk-a', 'password', ['write']);
 
     await expect(
@@ -387,7 +388,7 @@ describe('wallet ledger serialization', () => {
       { process: 2, leasesPerWorkspace: 2 },
       testStorage,
     );
-    const service = new AccountsService(registry, state);
+    const service = new AccountsService(registry, state, new AccountCreationLimiter(10_000, Date.now));
     const { session } = await registry.create(tenant, 'desk-a', 'password', ['write']);
 
     failAdmission = true;
@@ -461,7 +462,7 @@ describe('wallet ledger serialization', () => {
       { process: 2, leasesPerWorkspace: 2 },
       testStorage,
     );
-    const service = new AccountsService(registry, state);
+    const service = new AccountsService(registry, state, new AccountCreationLimiter(10_000, Date.now));
     const initial = await registry.create(tenant, 'desk-a', 'password', ['write']);
 
     await expect(
@@ -543,7 +544,7 @@ describe('wallet ledger serialization', () => {
         { process: 2, leasesPerWorkspace: 2 },
         testStorage,
       );
-      const service = new AccountsService(registry, state);
+      const service = new AccountsService(registry, state, new AccountCreationLimiter(10_000, Date.now));
       const initial = await registry.create(tenant, 'desk-a', 'password', ['write']);
       initial.session.accounts.set('vault', { state: 'live', expiresAt: Date.now() + 60_000 });
 
@@ -568,4 +569,53 @@ describe('wallet ledger serialization', () => {
       open.mockRestore();
     },
   );
+});
+
+describe('account creation rate limit', () => {
+  function fixture(maxWallets: number) {
+    const create = jest.fn(async () => ({ slug: 'made', wallets: [{}] }));
+    const draft = {
+      tenants: {
+        acme: {
+          walletTotal: 0,
+          workspaces: [{ slug: 'desk-a', createdAt: new Date(0).toISOString(), walletCount: 0 }],
+        },
+      },
+    };
+    const state = {
+      mutate: jest.fn(async (fn: (value: typeof draft) => unknown) => fn(structuredClone(draft))),
+    } as unknown as ServiceStateService;
+    const sessions = {
+      recordAccountExposure: jest.fn(),
+      syncWalletCount: jest.fn(async () => undefined),
+      markUnusable: jest.fn(),
+    } as unknown as SessionRegistry;
+    const service = new AccountsService(sessions, state, new AccountCreationLimiter(1, Date.now));
+    const session = {
+      tenantId: 'acme', workspaceSlug: 'desk-a', password: 'password', unusable: false,
+      handle: { accounts: Object.assign([], { create }) },
+    } as unknown as Parameters<AccountsService['create']>[0];
+    const limited = { ...tenant, limits: { ...tenant.limits, maxWallets } };
+    return { create, state, service, session, limited };
+  }
+
+  it('refuses a create over the budget before reserving quota or reaching core', async () => {
+    const { create, state, service, session, limited } = fixture(10);
+    await service.create(session, limited, { displayName: 'First', kind: 'PK', secret: 'key' });
+    const mutates = (state.mutate as jest.Mock).mock.calls.length;
+
+    await expect(service.create(session, limited, { displayName: 'Second', kind: 'PK', secret: 'key' }))
+      .rejects.toMatchObject({ code: 'TEE_ACCOUNT_CREATE_RATE' });
+    expect((state.mutate as jest.Mock).mock.calls.length).toBe(mutates);
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not charge a create the wallet quota refuses', async () => {
+    const { create, service, session, limited } = fixture(0);
+    for (let i = 0; i < 3; i++) {
+      await expect(service.create(session, limited, { displayName: 'Refused', kind: 'PK', secret: 'key' }))
+        .rejects.toMatchObject({ code: 'TEE_QUOTA_WALLETS' });
+    }
+    expect(create).not.toHaveBeenCalled();
+  });
 });

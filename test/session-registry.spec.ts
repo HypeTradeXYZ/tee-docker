@@ -6,6 +6,7 @@ import type { ServiceStateService } from '../src/config/service-state.service';
 import { SessionRegistry } from '../src/session/session.registry';
 import type { WalletTagsService } from '../src/session/wallet-tags.service';
 import { WorkspaceStorageService } from '../src/workspaces/workspace-storage.service';
+import { AccountCreationLimiter } from '../src/session/account-creation-limiter';
 
 const testStorage = {
   assertExisting: async () => ({ device: 1, inode: 1, realPath: '/test/workspace' }),
@@ -1157,7 +1158,7 @@ describe('Cold Vault accounts are not exposed by creation (L-07)', () => {
         syncWalletCount: jest.fn().mockResolvedValue(undefined),
         markUnusable: jest.fn(),
       } as never,
-      state as never,
+      state as never, new AccountCreationLimiter(10_000, Date.now),
     );
 
     await service.create(session, tenant, {
@@ -1192,7 +1193,7 @@ describe('Cold Vault accounts are not exposed by creation (L-07)', () => {
         syncWalletCount: jest.fn().mockResolvedValue(undefined),
         markUnusable: jest.fn(),
       } as never,
-      state as never,
+      state as never, new AccountCreationLimiter(10_000, Date.now),
     );
 
     await service.create(session, tenant, { displayName: 'Plain account', kind: 'HD' });
