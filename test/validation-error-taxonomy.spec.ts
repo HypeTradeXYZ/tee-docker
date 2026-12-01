@@ -32,7 +32,7 @@ describe('validation error taxonomy', () => {
   it.each([
     ['workspace create', () => new WorkspacesController(forbidden as never).create(tenant, null)],
     ['token mint', () => new AuthController(forbidden as never, forbidden as never, forbidden as never)
-      .token(tenant, null)],
+      .token(tenant, null, response)],
     ['token refresh', () => new AuthController(forbidden as never, forbidden as never, forbidden as never)
       .refresh(tenant, session, 'lease', { extra: true }, response)],
     ['account create', () => new AccountsController(forbidden as never, forbidden as never, forbidden as never, forbidden as never)
@@ -194,7 +194,7 @@ describe('validation error taxonomy', () => {
       workspace: 'desk-a',
       password: 'password',
       scopes: ['SECRET-unknown-scope'],
-    })).rejects.toMatchObject({
+    }, { setHeader: () => undefined } as never)).rejects.toMatchObject({
       code: 'TEE_INVALID_BODY',
       message:
         'requested scopes are not supported; grantable scopes are read, write, sign, export',
@@ -205,7 +205,7 @@ describe('validation error taxonomy', () => {
       workspace: 'desk-a',
       password: 'password',
       scopes: ['SECRET-unknown-scope'],
-    })).rejects.toMatchObject({
+    }, { setHeader: () => undefined } as never)).rejects.toMatchObject({
       message: expect.not.stringContaining('SECRET'),
     });
     // L-10: an unsupported scope is pure validation, so it must not spend the

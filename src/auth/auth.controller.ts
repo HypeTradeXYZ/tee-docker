@@ -54,6 +54,7 @@ export class AuthController {
   async token(
     @CurrentTenant() tenant: Tenant,
     @Body() body: unknown,
+    @Res({ passthrough: true }) res: Response,
   ): Promise<{ token: string; expiresAt: string; workspace: string; scopes: string[] }> {
     const parsed = TokenBody.safeParse(body);
     if (!parsed.success) {
@@ -95,6 +96,8 @@ export class AuthController {
       throw err;
     }
 
+    res.setHeader('cache-control', 'no-store');
+    res.setHeader('pragma', 'no-cache');
     return {
       token: signed.token,
       expiresAt: new Date(signed.exp * 1000).toISOString(),

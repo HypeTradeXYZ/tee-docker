@@ -603,6 +603,22 @@ describe('wave-2 shutdown drain', () => {
   });
 });
 
+describe('token mint caching', () => {
+  it('marks a freshly minted workspace token as never to be cached', async () => {
+    const h = await boot();
+    try {
+      const http = () => request(h.app.getHttpServer());
+      await http().post('/v1/workspaces').set(authHeaders()).send({ slug: 'desk-n', password: WS_PASSWORD }).expect(201);
+      const minted = await http().post('/v1/auth/token').set(authHeaders())
+        .send({ workspace: 'desk-n', password: WS_PASSWORD }).expect(201);
+      expect(minted.headers['cache-control']).toBe('no-store');
+      expect(minted.headers.pragma).toBe('no-cache');
+    } finally {
+      await h.close();
+    }
+  });
+});
+
 describe('workspace request queue', () => {
   it('answers 503 service_busy past the queue cap and after the wait, and drops a request whose client left', async () => {
     const h = await boot({
