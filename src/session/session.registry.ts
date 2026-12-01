@@ -145,6 +145,7 @@ interface WorkspaceEntry {
 }
 
 const SWEEP_INTERVAL_MS = 30_000;
+const CAPACITY_RETRY_SEC = SWEEP_INTERVAL_MS / 1000;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 /**
  * The effective deadline a durable lease and its pinned account custody carry.
@@ -1279,7 +1280,7 @@ export class SessionRegistry implements OnApplicationShutdown {
     if (binding.durable === true) return;
     const tokens = session.leases.size - (this.#durable.get(session)?.count ?? 0);
     if (tokens >= this.capacity.leasesPerWorkspace) {
-      throw capacityError('workspace', this.capacity.leasesPerWorkspace);
+      throw capacityError('workspace', this.capacity.leasesPerWorkspace, CAPACITY_RETRY_SEC);
     }
   }
 
@@ -1314,13 +1315,20 @@ export class SessionRegistry implements OnApplicationShutdown {
 
   private assertHandleCapacity(tenant: Tenant): void {
     const charged = this.chargedEntries();
-    const tenantCount = charged.filter((entry) => entry.tenantId === tenant.id).length;
-    if (tenantCount >= tenant.limits.maxUnlockedWorkspaces) {
-      throw capacityError('tenant', tenant.limits.maxUnlockedWorkspaces);
+    const tenantEntries = charged.filter((entry) => entry.tenantId === tenant.id);
+    if (tenantEntries.length >= tenant.limits.maxUnlockedWorkspaces) {
+      throw capacityError('tenant', tenant.limits.maxUnlockedWorkspaces, this.retryWhenFreeable(tenantEntries));
     }
     if (charged.length >= this.capacity.process) {
-      throw capacityError('process', this.capacity.process);
+      throw capacityError('process', this.capacity.process, this.retryWhenFreeable(charged));
     }
+  }
+
+  private retryWhenFreeable(entries: readonly WorkspaceEntry[]): number | undefined {
+    const freeable = entries.some(
+      (entry) => entry.state !== 'active' || !entry.session || !this.hasDurableLease(entry.session),
+    );
+    return freeable ? CAPACITY_RETRY_SEC : undefined;
   }
 
   /**
@@ -1713,11 +1721,12 @@ export function isAdmissionRefusal(error: unknown): boolean {
   return isSessionCapacity(error) || (error instanceof TeeError && error.code === 'TEE_SERVICE_BUSY');
 }
 
-function capacityError(scope: 'workspace' | 'tenant' | 'process', limit: number): TeeError {
+/** Capacity held only by durable pins frees on no clock, so it carries no retry hint; anything else frees by the next sweep. */
+function capacityError(scope: 'workspace' | 'tenant' | 'process', limit: number, retryAfterSec?: number): TeeError {
   return new TeeError(
     'TEE_SESSION_CAPACITY',
     'unlocked workspace capacity reached; close a session or retry later',
-    { scope, limit },
+    { scope, limit, ...(retryAfterSec !== undefined ? { retryAfterSec } : {}) },
   );
 }
 

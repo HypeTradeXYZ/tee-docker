@@ -126,6 +126,8 @@ describe('api-key-capacity-flow', () => {
       .set(authHeaders())
       .send({ workspace: 'desk-b', password: WS_PASSWORD });
     expect(token.status).toBe(429);
+    expect(token.headers['retry-after']).toBeUndefined();
+    expect(token.body.error.details).not.toHaveProperty('retryAfterSec');
     await whoami(keyA).expect(200);
     await whoami(keyC).expect(200);
     expect(evictionCount(warn)).toBe(before);

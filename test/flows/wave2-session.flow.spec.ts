@@ -433,14 +433,16 @@ describe('wave-2 tenant capacity', () => {
     expect(leaseDenied.status).toBe(429);
     expect(leaseDenied.body.error).toMatchObject({
       code: 'session_capacity_exceeded',
-      details: { scope: 'workspace', limit: 2 },
+      details: { scope: 'workspace', limit: 2, retryAfterSec: 30 },
     });
+    expect(leaseDenied.headers['retry-after']).toBe('30');
     const denied = await mint('desk-b');
     expect(denied.status).toBe(429);
     expect(denied.body.error).toMatchObject({
       code: 'session_capacity_exceeded',
-      details: { scope: 'tenant', limit: 1 },
+      details: { scope: 'tenant', limit: 1, retryAfterSec: 30 },
     });
+    expect(denied.headers['retry-after']).toBe('30');
     await http().delete('/v1/auth/token').set(bearer(a.body.token)).expect(204);
     await mint('desk-b').expect(429);
     await http().delete('/v1/auth/token').set(bearer(b.body.token)).expect(204);
@@ -501,8 +503,9 @@ describe('wave-2 process capacity', () => {
     expect(denied.status).toBe(429);
     expect(denied.body.error).toMatchObject({
       code: 'session_capacity_exceeded',
-      details: { scope: 'process', limit: 1 },
+      details: { scope: 'process', limit: 1, retryAfterSec: 30 },
     });
+    expect(denied.headers['retry-after']).toBe('30');
     expect(JSON.stringify(denied.body)).not.toContain(DEFAULT_TENANT.id);
   });
 });
