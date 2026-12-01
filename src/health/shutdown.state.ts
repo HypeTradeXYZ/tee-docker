@@ -11,11 +11,17 @@ export class ShutdownState implements BeforeApplicationShutdown {
   #shuttingDown = false;
   readonly #inFlight = new Set<ServerResponse>();
   readonly #drainHooks: (() => void)[] = [];
+  readonly #drain = new AbortController();
 
   beforeApplicationShutdown(): void {
     this.#shuttingDown = true;
+    this.#drain.abort('shutting_down');
     for (const res of this.#inFlight) closeConnectionAfter(res);
     for (const hook of this.#drainHooks.splice(0)) hook();
+  }
+
+  get drainSignal(): AbortSignal {
+    return this.#drain.signal;
   }
 
   isShuttingDown(): boolean {

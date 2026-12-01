@@ -1,3 +1,5 @@
+import { request as httpRequest } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import request from 'supertest';
 import { Workspace } from 'wative-core';
 import { hashApiSecret } from '../../src/auth/secret';
@@ -594,5 +596,66 @@ describe('wave-2 shutdown drain', () => {
     expect(registry.workspaceCount).toBe(0);
     expect(open).toHaveBeenCalledTimes(1);
     open.mockRestore();
+  });
+});
+
+describe('workspace request queue', () => {
+  it('answers 503 service_busy past the queue cap and after the wait, and drops a request whose client left', async () => {
+    const h = await boot({
+      env: { TEE_MAX_QUEUED_REQUESTS_PER_WORKSPACE: '1', TEE_REQUEST_QUEUE_WAIT_MS: '1000' },
+    });
+    try {
+      await h.app.listen(0, '127.0.0.1');
+      const http = () => request(h.app.getHttpServer());
+      const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
+      await http().post('/v1/workspaces').set(authHeaders()).send({ slug: 'desk-q', password: WS_PASSWORD }).expect(201);
+      const token = (await http().post('/v1/auth/token').set(authHeaders())
+        .send({ workspace: 'desk-q', password: WS_PASSWORD }).expect(201)).body.token as string;
+      const slug = (await http().post('/v1/accounts').set(bearer(token))
+        .send({ displayName: 'Queued', kind: 'HD' }).expect(201)).body.account.slug as string;
+      const registry = h.app.get(SessionRegistry);
+      const c = claims(token);
+      const session = registry.get(c.sid, c.jti, c.tid, c.ws, c.scp, 900)!.session;
+      const until = async (condition: () => boolean): Promise<void> => {
+        while (!condition()) await new Promise((resolve) => setTimeout(resolve, 5));
+      };
+
+      let release!: () => void;
+      const hold = registry.withSession(session, () => new Promise<void>((resolve) => {
+        release = resolve;
+      }));
+      const queued = http().get('/v1/workspace').set(bearer(token)).then((res) => res);
+      await until(() => session.mutex.waiting === 1);
+
+      const full = await http().get('/v1/workspace').set(bearer(token));
+      expect(full.status).toBe(503);
+      expect(full.body.error).toMatchObject({ code: 'service_busy', details: { reason: 'queue_full' } });
+      expect(full.headers['retry-after']).toBe('2');
+      const timedOut = await queued;
+      expect(timedOut.status).toBe(503);
+      expect(timedOut.body.error.details.reason).toBe('wait_timeout');
+
+      const { port } = h.app.getHttpServer().address() as AddressInfo;
+      const body = JSON.stringify({ count: 1 });
+      const abandoned = httpRequest({
+        host: '127.0.0.1',
+        port,
+        method: 'POST',
+        path: `/v1/accounts/${slug}/wallets`,
+        headers: { ...bearer(token), 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) },
+      });
+      abandoned.on('error', () => undefined);
+      abandoned.end(body);
+      await until(() => session.mutex.waiting === 1);
+      abandoned.destroy();
+      await until(() => session.mutex.waiting === 0);
+
+      release();
+      await hold;
+      const wallets = await http().get(`/v1/accounts/${slug}/wallets`).set(bearer(token)).expect(200);
+      expect(wallets.body.wallets).toHaveLength(1);
+    } finally {
+      await h.close();
+    }
   });
 });

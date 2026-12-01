@@ -127,7 +127,7 @@ export class ApiKeyService {
     // dropped — preserving the global #lifecycle -> session.mutex order and
     // never inverting it (which would risk the closeEntry ABBA deadlock).
     try {
-      await this.sessions.withSession(grant.session, async () => {
+      await this.sessions.withRequest(grant.session, async () => {
         const account = grant.session.handle.accounts.bySlug(req.account as never);
         if (!account || String(account.slug) !== req.account) {
           throw new TeeError('TEE_ACCOUNT_NOT_FOUND', `account "${req.account}" not found`);

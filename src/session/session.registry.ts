@@ -10,9 +10,11 @@ import {
   type WorkspaceStorageIdentity,
 } from '../workspaces/workspace-storage.service';
 import { workspacePath } from '../workspaces/workspace-paths';
-import { AsyncMutex, KeyedMutex } from './async-mutex';
+import { AsyncMutex, KeyedMutex, QueueRefusal, type QueueLimits } from './async-mutex';
 import {
   DEFAULT_API_KEYS_PER_WALLET,
+  DEFAULT_MAX_QUEUED_REQUESTS,
+  DEFAULT_REQUEST_QUEUE_WAIT_MS,
   DURABLE_PRESSURE,
   noDurablePressure,
   SESSION_CAPACITY,
@@ -754,7 +756,15 @@ export class SessionRegistry implements OnApplicationShutdown {
   }
 
   /** Serialize every core-backed HTTP handler on the singleton workspace handle. */
-  async withSession<T>(session: Session, fn: () => T | Promise<T>): Promise<T> {
+  async withRequest<T>(session: Session, fn: () => T | Promise<T>, signal?: AbortSignal): Promise<T> {
+    return this.withSession(session, fn, {
+      maxWaiting: this.capacity.maxQueuedRequests ?? DEFAULT_MAX_QUEUED_REQUESTS,
+      waitMs: this.capacity.requestQueueWaitMs ?? DEFAULT_REQUEST_QUEUE_WAIT_MS,
+      ...(signal !== undefined ? { signal } : {}),
+    });
+  }
+
+  async withSession<T>(session: Session, fn: () => T | Promise<T>, limits?: QueueLimits): Promise<T> {
     try {
       return await session.mutex.runExclusive(async () => {
         if (
@@ -789,7 +799,9 @@ export class SessionRegistry implements OnApplicationShutdown {
         }
         if (operationFailed) throw operationError;
         return result as T;
-      });
+      }, limits);
+    } catch (error) {
+      throw error instanceof QueueRefusal ? serviceBusy(error.reason) : error;
     } finally {
       if (session.unusable) this.destroyInBackground(session.sid, 'unusable session');
     }
@@ -1636,6 +1648,10 @@ function capacityError(scope: 'workspace' | 'tenant' | 'process', limit: number)
     'unlocked workspace capacity reached; close a session or retry later',
     { scope, limit },
   );
+}
+
+function serviceBusy(reason: string): TeeError {
+  return new TeeError('TEE_SERVICE_BUSY', 'the workspace is busy', { retryAfterSec: 2, reason });
 }
 
 function expired(reason: string): TeeError {

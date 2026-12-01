@@ -171,10 +171,10 @@ function captureIsolated(tags: Record<string, string>, error: Error, level: 'err
   });
 }
 
-/** Report a 5xx rendered by the ErrorFilter (never 501, which callers can trigger at will). */
+/** Report a 5xx rendered by the ErrorFilter (never 501 or service_busy, which callers can trigger at will). */
 export function reportServerError(exception: unknown, context: ServerErrorContext): void {
   try {
-    if (!sentryActive() || context.status < 500 || context.status === 501) return;
+    if (!sentryActive() || context.status < 500 || context.status === 501 || context.code === 'service_busy') return;
     if (!admit(`server:${context.code}`)) return;
     const requestId = context.callerSuppliedRequestId ? `client:${scrubText(context.requestId)}` : context.requestId;
     Sentry.withScope((scope) => {

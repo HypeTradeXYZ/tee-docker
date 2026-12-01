@@ -2,7 +2,13 @@ import { sessionCapacityFromEnv } from '../src/session/session-capacity';
 import { LimitsSchema } from '../src/config/schemas';
 
 describe('sessionCapacityFromEnv', () => {
-  const names = ['TEE_MAX_UNLOCKED_WORKSPACES', 'TEE_MAX_TOKEN_LEASES_PER_WORKSPACE', 'TEE_MAX_API_KEYS_PER_WALLET'] as const;
+  const names = [
+    'TEE_MAX_UNLOCKED_WORKSPACES',
+    'TEE_MAX_TOKEN_LEASES_PER_WORKSPACE',
+    'TEE_MAX_API_KEYS_PER_WALLET',
+    'TEE_MAX_QUEUED_REQUESTS_PER_WORKSPACE',
+    'TEE_REQUEST_QUEUE_WAIT_MS',
+  ] as const;
   const previous = new Map(names.map((name) => [name, process.env[name]]));
 
   afterEach(() => {
@@ -14,7 +20,13 @@ describe('sessionCapacityFromEnv', () => {
 
   it('applies finite positive defaults', () => {
     for (const name of names) delete process.env[name];
-    expect(sessionCapacityFromEnv()).toEqual({ process: 32, leasesPerWorkspace: 64, apiKeysPerWallet: 4 });
+    expect(sessionCapacityFromEnv()).toEqual({
+      process: 32,
+      leasesPerWorkspace: 64,
+      apiKeysPerWallet: 4,
+      maxQueuedRequests: 32,
+      requestQueueWaitMs: 10_000,
+    });
   });
 
   it.each(['', '0', '-1', '1.5', 'NaN', 'Infinity', '9007199254740992'])(

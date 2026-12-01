@@ -83,7 +83,7 @@ export class ErrorFilter implements ExceptionFilter {
 
     // 5xx diagnostics stay in logs. A few caller-actionable responses use only
     // reviewed fixed public text; their real exception detail still stays here.
-    if (status >= 500) {
+    if (status >= 500 && body.error.code !== 'service_busy') {
       this.logger.error(
         `[${requestId}] ${body.error.code} ${status}: ${describe(exception)}`,
         safeStack(exception),
@@ -107,7 +107,7 @@ export class ErrorFilter implements ExceptionFilter {
     // A body field is invisible to proxies and standard HTTP clients, which
     // look for the header. Same clamped value, one source.
     const retryAfter = body.error.details?.retryAfterSec;
-    if (status === 429 && typeof retryAfter === 'number' && Number.isFinite(retryAfter)) {
+    if ((status === 429 || status === 503) && typeof retryAfter === 'number' && Number.isFinite(retryAfter)) {
       try {
         res.setHeader('retry-after', String(Math.max(1, Math.ceil(retryAfter))));
       } catch {

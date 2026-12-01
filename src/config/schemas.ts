@@ -126,11 +126,11 @@ export const ErrorMappingSchema = z.object({
   }
   // The message half of a 5xx is opaque by M-11's rule, so details must be too
   // — otherwise the same internal state leaves through the other channel.
-  if (mapping.status >= 500 && mapping.exposeDetails === true) {
+  if (mapping.status >= 500 && mapping.status !== 503 && mapping.exposeDetails === true) {
     ctx.addIssue({
       code: 'custom',
       path: ['exposeDetails'],
-      message: 'a 5xx mapping must not expose details',
+      message: 'a 5xx mapping other than 503 must not expose details',
     });
   }
   if (mapping.publicMessage !== undefined && mapping.exposeMessage !== true) {

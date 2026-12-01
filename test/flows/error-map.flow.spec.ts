@@ -123,6 +123,7 @@ describe('error-map', () => {
     //   TEE_ACCOUNT_UNLOCK_RATE -> names only a finite retry delay
     //   workspace and account creation/cooldown limits -> name only a finite retry delay
     //   TEE_ADMIN_RATE -> names only a finite retry delay
+    //   TEE_SERVICE_BUSY -> 503 overload: names only a finite retry delay and a fixed reason
     //   TEE_LIMIT_NOT_RAISED -> names the limit, its configured value and the
     //     requested one. The configured value is already published to the
     //     tenant itself by GET /quota, so this reveals nothing new, and the
@@ -140,6 +141,7 @@ describe('error-map', () => {
         'TEE_WORKSPACE_RECREATE_COOLDOWN',
         'TEE_ADMIN_RATE',
         'TEE_LIMIT_NOT_RAISED',
+        'TEE_SERVICE_BUSY',
       ]),
     );
   });
@@ -153,6 +155,7 @@ describe('error-map', () => {
       'RPC_UNREACHABLE',
       'RPC_REJECTED',
       'UNSUPPORTED_OP',
+      'TEE_SERVICE_BUSY',
     ]));
     for (const code of optedIn) {
       expect(service.resolve(code).publicMessage).toEqual(expect.any(String));
