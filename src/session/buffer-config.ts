@@ -19,6 +19,6 @@ export function bufferConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Buffe
   return {
     enabled: size > 0,
     batchSize: size,
-    lowWatermark: Math.floor(size / 2),
+    lowWatermark: size > 0 ? Math.max(1, Math.floor(size / 2)) : 0,
   };
 }
