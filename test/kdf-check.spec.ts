@@ -226,13 +226,26 @@ describe('KdfCheckService boot enforcement', () => {
     await app.close();
   });
 
-  it('runs and records the probe under explicit unsafe acknowledgement', async () => {
-    const probe = jest.fn(async () => ({ backends: ['wasm'], probeMs: 200 }));
+  it('runs and records a slow probe under explicit unsafe acknowledgement', async () => {
+    const probe = jest.fn(async () => ({ backends: ['node-rs'], probeMs: 1_200 }));
     const { app, service } = await init(probe, { ...productionConfig, allowUnsafe: true });
     expect(probe).toHaveBeenCalledTimes(1);
-    expect(service.status).toMatchObject({ safe: false, reason: 'backend_unsafe' });
-    expect(warn).toHaveBeenCalledWith('UNSAFE KDF ACCEPTED BY OPERATOR (backend_unsafe)');
+    expect(service.status).toMatchObject({ safe: false, reason: 'probe_slow' });
+    expect(warn).toHaveBeenCalledWith('UNSAFE KDF ACCEPTED BY OPERATOR (probe_slow)');
     await app.close();
+  });
+
+  it.each([
+    [{ backends: ['wasm'], probeMs: 200 }],
+    [new Error('probe crashed')],
+  ] as Array<[KdfProbeObservation | Error]>)('still refuses a missing native backend or a failed probe under the acknowledgement %p', async (result) => {
+    const probe = async () => {
+      if (result instanceof Error) throw result;
+      return result;
+    };
+    await expect(init(probe, { ...productionConfig, allowUnsafe: true })).rejects.toMatchObject({
+      code: 'TEE_KDF_BACKEND_UNSAFE',
+    });
   });
 
   it('skips before invoking the runner only in exact test mode', async () => {

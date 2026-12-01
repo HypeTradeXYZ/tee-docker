@@ -192,7 +192,7 @@ export class KdfCheckService implements OnApplicationBootstrap {
     }
 
     const reason = this.#status.reason ?? 'probe_failed';
-    if (this.config.allowUnsafe) {
+    if (this.config.allowUnsafe && reason === 'probe_slow') {
       this.logger.warn(`UNSAFE KDF ACCEPTED BY OPERATOR (${reason})`);
       return;
     }
