@@ -150,7 +150,7 @@ export class SessionRegistry implements OnApplicationShutdown {
   readonly #accountExpiryTasks = new Set<Promise<void>>();
   readonly #backgroundJobs = new Set<Promise<unknown>>();
   #sweeper: NodeJS.Timeout | null = null;
-  #sweepInFlight: Promise<void> | null = null;
+  readonly #sweeping = new Map<string, Promise<void>>();
   #shuttingDown = false;
   readonly #now: AccountCustodyClock;
   readonly #accountScheduler: AccountCustodyScheduler;
@@ -196,12 +196,8 @@ export class SessionRegistry implements OnApplicationShutdown {
     }
     // A sweep may already own or be queued for a session mutex. Let it finish
     // before locking handles so no cleanup touches core after custody drains.
-    if (this.#sweepInFlight) {
-      try {
-        await this.#sweepInFlight;
-      } catch (err) {
-        failures.push(err);
-      }
+    if (this.#sweeping.size > 0) {
+      await Promise.allSettled([...this.#sweeping.values()]);
     }
     // Ordering only; phase 2 reports custody failures.
     while (this.#lifecycleJobs.size > 0) {
@@ -1379,49 +1375,57 @@ export class SessionRegistry implements OnApplicationShutdown {
       .finally(() => this.#accountExpiryTasks.delete(task));
   }
 
+  /** Sweep every session independently, so one busy session mutex never delays reaping the others. */
   private async sweep(): Promise<void> {
     const now = this.#now();
-    const failures: unknown[] = [];
+    const started: Promise<unknown[]>[] = [];
     for (const session of [...this.#sessions.values()]) {
-      try {
-        if (this.sessionExpired(session, now) || session.unusable) {
-          await this.destroy(session.sid);
-          continue;
-        }
-
-        if (await this.reapExpiredLeases(session, now)) continue;
-
-        await session.mutex.runExclusive(() => {
-          if (this.#sessions.get(session.sid) !== session || session.unusable) return;
-          this.expireDueAccounts(session, this.#now());
-          this.scheduleAccountTimer(session);
-        });
-      } catch (err) {
-        // A failed singleton lock keeps its capacity-charged tombstone, but it
-        // must not prevent unrelated expired sessions from being reaped.
-        failures.push(err);
-        if (session.unusable) {
-          try {
-            await this.destroy(session.sid);
-          } catch (closeError) {
-            failures.push(closeError);
-          }
-        }
-      }
+      if (this.#sweeping.has(session.sid)) continue;
+      const failures: unknown[] = [];
+      const task = this.sweepSession(session, now, failures).finally(() => {
+        if (this.#sweeping.get(session.sid) === task) this.#sweeping.delete(session.sid);
+      });
+      this.#sweeping.set(session.sid, task);
+      started.push(task.then(() => failures));
     }
+    const failures = (await Promise.all(started)).flat();
     if (failures.length > 0) {
       throw new AggregateError(failures, `failed to sweep ${failures.length} workspace session(s)`);
     }
   }
 
-  /** Prevent overlapping timer sweeps if one core lock is slow. */
+  /** One session's sweep step; collects failures instead of throwing, so a failed lock never strands the others. */
+  private async sweepSession(session: Session, now: number, failures: unknown[]): Promise<void> {
+    try {
+      if (this.sessionExpired(session, now) || session.unusable) {
+        await this.destroy(session.sid);
+        return;
+      }
+
+      if (await this.reapExpiredLeases(session, now)) return;
+
+      await session.mutex.runExclusive(() => {
+        if (this.#sessions.get(session.sid) !== session || session.unusable) return;
+        this.expireDueAccounts(session, this.#now());
+        this.scheduleAccountTimer(session);
+      });
+    } catch (err) {
+      // A failed singleton lock keeps its capacity-charged tombstone, but it
+      // must not prevent unrelated expired sessions from being reaped.
+      failures.push(err);
+      if (session.unusable) {
+        try {
+          await this.destroy(session.sid);
+        } catch (closeError) {
+          failures.push(closeError);
+        }
+      }
+    }
+  }
+
+  /** Timer entry point; a session still being swept from an earlier round is skipped, not queued again. */
   private runSweep(): Promise<void> {
-    if (this.#sweepInFlight) return this.#sweepInFlight;
-    const pending = this.sweep().finally(() => {
-      if (this.#sweepInFlight === pending) this.#sweepInFlight = null;
-    });
-    this.#sweepInFlight = pending;
-    return pending;
+    return this.sweep();
   }
 
   private destroyInBackground(sid: string, reason: string): void {

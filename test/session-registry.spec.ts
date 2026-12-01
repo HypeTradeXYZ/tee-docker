@@ -488,7 +488,6 @@ describe('SessionRegistry close failure', () => {
     await Promise.resolve();
     expect(shutdownFinished).toBe(false);
     expect(secondLock).not.toHaveBeenCalled();
-    expect(accountLock).not.toHaveBeenCalled();
     release();
 
     await sweeping;
@@ -557,6 +556,144 @@ describe('SessionRegistry close failure', () => {
 
     await registry.onApplicationShutdown();
     open.mockRestore();
+  });
+});
+
+describe('SessionRegistry sweep isolation (H3)', () => {
+  const settleWithin = <T>(promise: Promise<T>, ms: number): Promise<'settled' | 'rejected' | 'pending'> =>
+    Promise.race([
+      promise.then(() => 'settled' as const, () => 'rejected' as const),
+      new Promise<'pending'>((resolve) => setTimeout(() => resolve('pending'), ms)),
+    ]);
+
+  function fakeHandle(close: () => Promise<void>): Workspace {
+    return { accounts: Object.assign([], { bySlug: () => undefined }), lock: close, close } as unknown as Workspace;
+  }
+
+  function registryFor(handles: Record<string, Workspace>, stateClose = jest.fn(async () => undefined)) {
+    const slugs = Object.keys(handles);
+    const draft = {
+      tenants: {
+        acme: {
+          walletTotal: 0,
+          workspaces: slugs.map((slug) => ({ slug, createdAt: new Date(0).toISOString(), walletCount: 0 })),
+        },
+      },
+    };
+    const state = {
+      close: stateClose,
+      tenant: () => draft.tenants.acme,
+      mutate: async <T>(fn: (value: typeof draft) => T): Promise<T> => fn(draft),
+    } as unknown as ServiceStateService;
+    const storage = {
+      assertExisting: async () => ({ device: 1, inode: 1, realPath: '/test/workspace' }),
+      openExisting: async (
+        _tenantId: string,
+        slug: string,
+        _password: string,
+        onOpened: (handle: Workspace, identity: { device: number; inode: number; realPath: string }) => void,
+      ) => {
+        onOpened(handles[slug]!, { device: 1, inode: 1, realPath: '/test/workspace' });
+        return handles[slug]!;
+      },
+    } as unknown as WorkspaceStorageService;
+    const registry = new SessionRegistry(
+      { dataRoot: '/tmp/session-registry-sweep-isolation-test' } as Paths,
+      state,
+      { process: slugs.length, leasesPerWorkspace: 2 },
+      storage,
+    );
+    return { registry, stateClose, tenant: tenantFixture(slugs.length) };
+  }
+
+  const runSweep = (registry: SessionRegistry): Promise<void> =>
+    (registry as unknown as { runSweep(): Promise<void> }).runSweep();
+
+  it('reaps an expired session while another session is busy', async () => {
+    let bClosed!: () => void;
+    const closedB = new Promise<void>((resolve) => {
+      bClosed = resolve;
+    });
+    const closeA = jest.fn(async () => undefined);
+    const { registry, tenant } = registryFor({
+      'desk-a': fakeHandle(closeA),
+      'desk-b': fakeHandle(async () => bClosed()),
+    });
+    const a = await registry.create(tenant, 'desk-a', 'password', ['read']);
+    const b = await registry.create(tenant, 'desk-b', 'password', ['read']);
+    let release!: () => void;
+    const busy = registry.withSession(a.session, () => new Promise<void>((resolve) => {
+      release = resolve;
+    }));
+    b.session.idleExpiresAt = 0;
+
+    const round = runSweep(registry);
+    expect(await settleWithin(closedB, 1_000)).toBe('settled');
+    expect(registry.size).toBe(1);
+    expect(closeA).not.toHaveBeenCalled();
+    expect(await settleWithin(round, 50)).toBe('pending');
+
+    release();
+    await busy;
+    await round;
+    expect(registry.size).toBe(1);
+    await registry.onApplicationShutdown();
+  });
+
+  it('skips a session still being swept instead of queueing it again', async () => {
+    const { registry, tenant } = registryFor({
+      'desk-a': fakeHandle(async () => undefined),
+      'desk-b': fakeHandle(async () => undefined),
+    });
+    const a = await registry.create(tenant, 'desk-a', 'password', ['read']);
+    await registry.create(tenant, 'desk-b', 'password', ['read']);
+    let release!: () => void;
+    const busy = registry.withSession(a.session, () => new Promise<void>((resolve) => {
+      release = resolve;
+    }));
+
+    const first = runSweep(registry);
+    const second = runSweep(registry);
+    expect(await settleWithin(second, 1_000)).toBe('settled');
+    expect(await settleWithin(first, 50)).toBe('pending');
+
+    release();
+    await busy;
+    await first;
+    await registry.onApplicationShutdown();
+  });
+
+  it('releases the state lock when a sweep failure in flight at shutdown is retried successfully', async () => {
+    let entered!: () => void;
+    const lockEntered = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let release!: () => void;
+    const barrier = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const failingClose = jest
+      .fn<Promise<void>, []>()
+      .mockImplementationOnce(async () => {
+        entered();
+        await barrier;
+        throw new Error('sweep lock probe');
+      })
+      .mockResolvedValue(undefined);
+    const { registry, stateClose, tenant } = registryFor({ 'desk-a': fakeHandle(failingClose) });
+    const a = await registry.create(tenant, 'desk-a', 'password', ['read']);
+    a.session.idleExpiresAt = 0;
+
+    const round = runSweep(registry);
+    await lockEntered;
+    const shutdown = registry.onApplicationShutdown();
+    release();
+
+    await expect(round).rejects.toThrow('failed to sweep 1 workspace session(s)');
+    await expect(shutdown).resolves.toBeUndefined();
+    expect(failingClose).toHaveBeenCalledTimes(2);
+    expect(stateClose).toHaveBeenCalledTimes(1);
+    expect(registry.workspaceCount).toBe(0);
   });
 });
 
