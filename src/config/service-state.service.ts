@@ -204,7 +204,10 @@ export class ServiceStateService {
       // pre-commit rejection, never a committed mutation that fails while
       // returning. This also detaches nested values returned from the draft.
       const safeResult = structuredClone(result);
-      await this.#persist(validated);
+      const previous = serialize(this.#state);
+      const next = serialize(validated);
+      if (next === previous) return safeResult;
+      await this.#persist(previous, next);
       // A callback can retain its draft through a closure even when it returns
       // a primitive. Publish a second graph that the callback never observed.
       this.#state = structuredClone(validated);
@@ -239,12 +242,12 @@ export class ServiceStateService {
     return this.#closePromise;
   }
 
-  async #persist(state: ServiceState): Promise<void> {
+  async #persist(priorBytes: string, nextBytes: string): Promise<void> {
     const files = stateFiles(this.paths);
     let currentRenamed = false;
     try {
-      install(files, files.backup, serialize(this.#state), 'bak', this.fs);
-      const temp = durableTemp(files, serialize(state), 'current', this.fs);
+      install(files, files.backup, priorBytes, 'bak', this.fs);
+      const temp = durableTemp(files, nextBytes, 'current', this.fs);
       const previous = this.fs.lstat(files.current);
       try {
         this.fs.rename(temp, files.current);

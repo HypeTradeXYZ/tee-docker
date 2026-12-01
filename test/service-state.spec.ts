@@ -267,6 +267,55 @@ describe('ServiceStateService durable ledger', () => {
     expect(readState(`${paths.stateFile}.bak`).tenants.acme.walletTotal).toBe(1);
   });
 
+  it('commits nothing when a mutation leaves the ledger unchanged', async () => {
+    const calls: string[] = [];
+    const counting: ServiceStateFs = {
+      ...NODE_SERVICE_STATE_FS,
+      fsync(fd) { calls.push('fsync'); NODE_SERVICE_STATE_FS.fsync(fd); },
+      rename(from, to) { calls.push('rename'); NODE_SERVICE_STATE_FS.rename(from, to); },
+      openExclusive(path, mode) { calls.push('open'); return NODE_SERVICE_STATE_FS.openExclusive(path, mode); },
+    };
+    const service = openState(counting);
+    await setTotal(service, 1);
+    const inode = lstatSync(paths.stateFile).ino;
+    calls.length = 0;
+
+    const result = await service.mutate((draft) => {
+      draft.tenants = stateWith(1).tenants;
+      return 'unchanged';
+    });
+
+    expect(result).toBe('unchanged');
+    expect(calls).toEqual([]);
+    expect(lstatSync(paths.stateFile).ino).toBe(inode);
+  });
+
+  it('keeps the backup at the last real commit across an unchanged mutation', async () => {
+    const service = openState();
+    await setTotal(service, 1);
+    await setTotal(service, 2);
+    await setTotal(service, 2);
+
+    expect(readState().tenants.acme.walletTotal).toBe(2);
+    expect(readState(`${paths.stateFile}.bak`).tenants.acme.walletTotal).toBe(1);
+  });
+
+  it('still commits removing an optional key, and rejects an unchanged mutation once closing', async () => {
+    const service = openState();
+    await service.mutate((draft) => {
+      draft.tenants = stateWith(1).tenants;
+      draft.tenants.acme!.walletTagRecoveries = {};
+    });
+    await service.mutate((draft) => {
+      delete draft.tenants.acme!.walletTagRecoveries;
+    });
+    expect(Object.keys(readState().tenants.acme!)).not.toContain('walletTagRecoveries');
+
+    const closing = service.close();
+    await expect(service.mutate(() => undefined)).rejects.toThrow('service state is closing');
+    await closing;
+  });
+
   it('recovers a corrupt or missing primary from the last-good backup', async () => {
     const service = openState();
     await setTotal(service, 1);

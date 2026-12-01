@@ -232,3 +232,42 @@ describe('wave-3 cross-workspace import admission', () => {
     expect(walletCounts.reduce((sum, result) => sum + result.body.wallets.length, 0)).toBe(3);
   });
 });
+
+describe('wave-3 ledger commits per operation', () => {
+  it('commits the quota ledger once per account create, derive and import, and not at all for a cold mint', async () => {
+    const started = await listeningHarness(10);
+    const fs = jest.requireActual<typeof import('node:fs')>('node:fs');
+    const rename = jest.spyOn(fs, 'renameSync');
+    try {
+      const stateFile = `${started.harness.baseDir}/state/state.json`;
+      const commits = () => rename.mock.calls.filter(([, to]) => to === stateFile).length;
+      await createWorkspace(started.http, 'desk-c');
+      const token = await mint(started.http, 'desk-c');
+
+      let before = commits();
+      const hd = await started.http.post('/v1/accounts').set(bearer(token))
+        .send({ displayName: 'Counted', kind: 'HD' }).expect(201);
+      expect(commits() - before).toBe(1);
+
+      before = commits();
+      await started.http.post(`/v1/accounts/${hd.body.account.slug as string}/wallets`).set(bearer(token))
+        .send({ count: 2 }).expect(201);
+      expect(commits() - before).toBe(1);
+
+      const pk = await started.http.post('/v1/accounts').set(bearer(token))
+        .send({ displayName: 'Imported', kind: 'PK', secret: privateKey('3') }).expect(201);
+      before = commits();
+      await started.http.post(`/v1/accounts/${pk.body.account.slug as string}/wallets/import`).set(bearer(token))
+        .send({ privateKey: privateKey('4') }).expect(201);
+      expect(commits() - before).toBe(1);
+
+      await started.http.delete('/v1/auth/token').set(bearer(token)).expect(204);
+      before = commits();
+      await mint(started.http, 'desk-c');
+      expect(commits() - before).toBe(0);
+    } finally {
+      rename.mockRestore();
+      await started.harness.close();
+    }
+  });
+});
