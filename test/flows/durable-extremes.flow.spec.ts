@@ -60,12 +60,12 @@ describe('durable-extremes: A — durability x restart x identity', () => {
     await http().get(`/v1/accounts/${account}`).set(bearer(reminted)).expect(200);
   });
 
-  it('A2: deleting a durable-bound slug and recreating it rebinds the old key to the NEW account (audited)', async () => {
+  it('A2: deleting a durable-bound account revokes its keys (audited)', async () => {
     const { account } = await setup();
     const key = (await mint({ account }).expect(201)).body.token as string;
     await http().get(`/v1/accounts/${account}`).set(bearer(key)).expect(200);
 
-    // Delete the bound account — the durable key survives (coarse revocation).
+    // Delete the bound account — its durable keys are revoked with it.
     const ws = (
       await http().post('/v1/auth/token').set(authHeaders()).send({ workspace: 'desk', password: WS }).expect(201)
     ).body.token as string;
@@ -77,9 +77,7 @@ describe('durable-extremes: A — durability x restart x identity', () => {
     warn.mockRestore();
     expect(audited).toBe(true);
 
-    // The old key now 404s (account gone) — a same-slug recreation would rebind it,
-    // which is the accepted clause-6 residual the audit records.
-    await http().get(`/v1/accounts/${account}`).set(bearer(key)).expect(404);
+    await http().get(`/v1/accounts/${account}`).set(bearer(key)).expect(401);
   });
 
   it('A3: a durable key survives a custody-clock jump of +99 years', async () => {
@@ -337,7 +335,7 @@ describe('durable-extremes: G — maximal stacks', () => {
   });
 
   // Runs BEFORE G1 (which jumps the clock past the workspace-token window).
-  it('G2: a Cold Vault key rebinds to an inherit-password account recreated under the same slug', async () => {
+  it('G2: a Cold Vault key does not rebind to an inherit-password account recreated under the same slug', async () => {
     // A Cold Vault account, minted a durable account key.
     const first = (await http().post('/v1/accounts').set(bearer(ws)).send({ displayName: 'Vault', kind: 'HD', hasOwnPassword: true, accountPassword: ACCT_PW }).expect(201)).body.account.slug as string;
     const key = (await mint({ account: first, accountPassword: ACCT_PW }).expect(201)).body.token as string;
@@ -348,9 +346,10 @@ describe('durable-extremes: G — maximal stacks', () => {
     const recreated = (await http().post('/v1/accounts').set(bearer(ws)).send({ displayName: 'Vault', kind: 'HD' }).expect(201)).body.account.slug as string;
     expect(recreated).toBe(first); // same slug reused
 
-    // The old Cold Vault key now reaches the new INHERIT account — no password needed,
-    // because the self-heal gate keys off the account's live password model.
-    await http().get(`/v1/accounts/${first}`).set(bearer(key)).expect(200);
+    // Deleting the account revoked its key, so the recreated account inherits nothing.
+    await http().get(`/v1/accounts/${first}`).set(bearer(key)).expect(401);
+    const fresh = (await mint({ account: first }).expect(201)).body.token as string;
+    await http().get(`/v1/accounts/${first}`).set(bearer(fresh)).expect(200);
   });
 
   it('G1: Cold Vault + Unlimited + wallet + inquiry, exported, survives past account TTL and absolute', async () => {

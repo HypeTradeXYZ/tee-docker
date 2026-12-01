@@ -1022,24 +1022,27 @@ export class SessionRegistry implements OnApplicationShutdown {
     this.scheduleAccountTimer(session);
   }
 
-  /**
-   * A durable key binds an account by its slug, and a slug is reusable once the
-   * account is dropped. Deleting a durable-bound account therefore lets a later
-   * same-slug account inherit the old key's authority — the accepted residual of
-   * the slug identity anchor. Record the deletion so that rebind is auditable.
-   */
-  auditDurableAccountDeletion(session: Session, slug: string): void {
-    if (!this.isAccountPinned(session, slug)) return;
-    let durableKeys = 0;
-    for (const lease of session.leases.values()) {
-      if (lease.durable && (lease.account === slug || lease.wallet?.acct === slug)) durableKeys += 1;
-    }
+  revokeDurableKeysOfAccount(session: Session, slug: string): void {
+    const bound = [...session.leases.values()].filter(
+      (lease) => lease.durable === true && (lease.account === slug || lease.wallet?.acct === slug),
+    );
+    if (bound.length === 0) return;
+    for (const lease of bound) this.removeLease(session, lease.jti);
     this.logger.warn({
       event: 'durable_account_deleted',
       tenantId: session.tenantId,
       workspaceSlug: session.workspaceSlug,
       accountSlug: slug,
-      durableKeys,
+      durableKeys: bound.length,
+      revoked: true,
+    });
+    this.activity?.emit('lease', {
+      event: 'revoked',
+      reason: 'account_deleted',
+      tenant: session.tenantId,
+      workspace: session.workspaceSlug,
+      account: slug,
+      keys: bound.length,
     });
   }
 
