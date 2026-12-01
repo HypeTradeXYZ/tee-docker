@@ -6,6 +6,7 @@ import { ServiceStateService } from '../config/service-state.service';
 import { SessionRegistry, type Session } from './session.registry';
 import { normalizeAccountDisplayName } from './account-display-name';
 import { hasDamagedAccounts } from './damaged-accounts';
+import { forgetAccount, indexNewWallets } from './signer-index';
 
 const ACCOUNT_PASSWORD_POLICY = new PasswordPolicy();
 
@@ -73,6 +74,7 @@ export class AccountsService {
           input.defaultNetwork,
           { kind: input.kind, hasOwnPassword: ownPassword },
         );
+        indexNewWallets(session.handle, account, 0);
         // Creating a Cold Vault account is not unlocking it. Recording an
         // exposure episode here would hand the account to every lease on this
         // session — requireAccount returns a live-custody account before it
@@ -104,6 +106,7 @@ export class AccountsService {
       // so a later same-slug account inheriting that authority is traceable.
       this.sessions.auditDurableAccountDeletion(session, slug);
       await account.drop();
+      forgetAccount(session.handle, account);
       this.sessions.clearAccountCustody(session, slug);
     });
   }
@@ -123,7 +126,12 @@ export class AccountsService {
       throw new TeeError('TEE_UNSUPPORTED_FOR_KIND', 'only an HD account can derive wallets');
     }
 
-    return this.mutateWalletIncrease(session, tenant, count, () => account.deriveWallets(count));
+    return this.mutateWalletIncrease(session, tenant, count, async () => {
+      const before = account.wallets.length;
+      const result = await account.deriveWallets(count);
+      indexNewWallets(session.handle, account, before);
+      return result;
+    });
   }
 
   async importPrivateKey(session: Session, tenant: Tenant, slug: string, pk: string, vm?: 'evm' | 'svm'): Promise<Wallet> {
@@ -139,7 +147,12 @@ export class AccountsService {
     // vm is inferred from the key form when omitted; pass it to import a
     // non-standard encoding or force a clear rejection. A PK wallet carries an
     // address on both chains regardless.
-    return this.mutateWalletIncrease(session, tenant, 1, () => account.importPrivateKey(pk, vm));
+    return this.mutateWalletIncrease(session, tenant, 1, async () => {
+      const before = account.wallets.length;
+      const wallet = await account.importPrivateKey(pk, vm);
+      indexNewWallets(session.handle, account, before);
+      return wallet;
+    });
   }
 
   private liveWalletCount(session: Session): number {

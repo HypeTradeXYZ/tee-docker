@@ -1,5 +1,7 @@
 import { generateKeyPairSync } from 'node:crypto';
 import request from 'supertest';
+import { verifyMessage } from 'ethers';
+import { Workspace } from 'wative-core';
 import { authHeaders, boot, DEFAULT_TENANT, type Harness } from '../harness/boot';
 import { newRecipient, unseal } from '../harness/unseal';
 
@@ -198,6 +200,39 @@ describe('accounts-sign-export-flow', () => {
 
       expect(res.status).toBe(403);
       expect(res.body.error.code).toBe('scope_denied');
+    });
+
+    it('finds the signer without scanning the workspace, including a wallet derived later, and 404s a dropped account', async () => {
+      const filter = jest.spyOn(Workspace.prototype, 'filter');
+      try {
+        await http().post('/v1/sign/message').set(bearer()).send({ address, message: 'warm up' }).expect(200);
+        filter.mockClear();
+        const slug = (
+          await http().post('/v1/accounts').set(bearer()).send({ displayName: 'Indexed', kind: 'HD' }).expect(201)
+        ).body.account.slug as string;
+        await http().post(`/v1/accounts/${slug}/wallets`).set(bearer()).send({ count: 1 }).expect(201);
+        const wallets = (await http().get(`/v1/accounts/${slug}/wallets`).set(bearer()).expect(200)).body.wallets;
+        const derived = wallets[1].addresses.find((a: { vm: string }) => a.vm === 'evm').publicKey as string;
+
+        const signed = await http().post('/v1/sign/message').set(bearer())
+          .send({ address: derived.toLowerCase(), message: 'indexed' }).expect(200);
+        expect(verifyMessage('indexed', signed.body.signature as string)).toBe(derived);
+        await http().post('/v1/sign/typed-data').set(bearer()).send({
+          address,
+          typedData: {
+            domain: { name: 'Test', version: '1', chainId: 1 },
+            types: { Msg: [{ name: 'content', type: 'string' }] },
+            primaryType: 'Msg',
+            message: { content: 'indexed' },
+          },
+        }).expect(200);
+        expect(filter).not.toHaveBeenCalled();
+
+        await http().delete(`/v1/accounts/${slug}`).set(bearer()).expect(204);
+        await http().post('/v1/sign/message').set(bearer()).send({ address: derived, message: 'gone' }).expect(404);
+      } finally {
+        filter.mockRestore();
+      }
     });
   });
 

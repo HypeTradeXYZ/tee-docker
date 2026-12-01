@@ -1,4 +1,4 @@
-import { Body, Controller, HttpCode, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, HttpCode, Logger, Post, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
 import type { Address } from 'wative-core';
 import { TeeError } from '../common/tee-error';
@@ -8,6 +8,7 @@ import { RequireScopes, ScopesGuard } from '../auth/scopes.guard';
 import { AccountScopeGuard, WalletScopeGuard } from '../auth/scope-binding.guard';
 import { SessionRegistry, type Session } from './session.registry';
 import { assertTypedDataBounds, type TypedDataInput } from './typed-data-bounds';
+import { lookupSigner, rememberSigner } from './signer-index';
 
 const SignMessage = z.object({
   address: z.string().min(1).max(128),
@@ -94,6 +95,8 @@ function declaredChainId(domain: unknown): number | undefined {
 @UseGuards(WorkspaceGuard, ScopesGuard, AccountScopeGuard, WalletScopeGuard)
 @RequireScopes('sign')
 export class SignController {
+  private readonly logger = new Logger(SignController.name);
+
   constructor(private readonly sessions: SessionRegistry) {}
 
   @Post('message')
@@ -253,6 +256,11 @@ export class SignController {
    * that keeps own-password accounts behind their 423.
    */
   private async resolve(session: Session, publicKey: string): Promise<Address> {
+    const indexed = lookupSigner(session.handle, publicKey);
+    if (indexed) {
+      await this.sessions.requireAccount(session, String(indexed._wallet._account.slug));
+      return indexed;
+    }
     const found = session.handle.filter(publicKey, 'Address');
     if (!found) {
       throw new TeeError('TEE_ACCOUNT_NOT_FOUND', `address "${publicKey}" not found`);
@@ -265,6 +273,9 @@ export class SignController {
       throw new TeeError('TEE_ACCOUNT_NOT_FOUND', `address "${publicKey}" has no account`);
     }
 
+    if (rememberSigner(session.handle, found)) {
+      this.logger.warn(`signer index lacked an address in ${session.tenantId}/${session.workspaceSlug}`);
+    }
     await this.sessions.requireAccount(session, String(owner.slug));
     return found;
   }
