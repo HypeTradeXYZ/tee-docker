@@ -30,8 +30,8 @@ importers:
         specifier: ^7.8.1
         version: 7.8.2
       wative-core:
-        specifier: 2.5.7
-        version: 2.5.7(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6)
+        specifier: 2.6.3
+        version: 2.6.3(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6)
       zod:
         specifier: ^4.1.5
         version: 4.4.3
@@ -3701,9 +3701,10 @@ packages:
     resolution: {integrity: sha512-6i/00NBjP4yGPs+caKSyRfpTF/8Torsu0MOW3mMzIbhgISFder8i7xbqgHlLMwJrdiN8ndBV3UA1/AfzPSr+jg==}
     engines: {node: '>=10.13.0'}
 
-  wative-core@2.5.7:
-    resolution: {integrity: sha512-DJMrIR5flN+AxM914lDk1l5KlmmmXPKw7Tfacvfc9ECkWcbp5pEOetIMsY3qS4UhjZyspTYKC9KOrZJSms7IWg==}
+  wative-core@2.6.3:
+    resolution: {integrity: sha512-neTdnQC+o1HaM1EaQrwxkVd5G2FDAX9Q/ffPya8cEWOZpldP3O2FDeRBe60CAXITYQWnb+osYho72G0Gzew3SQ==}
     engines: {node: '>=22.12'}
+    hasBin: true
 
   wcwidth@1.0.1:
     resolution: {integrity: sha512-XHPEwS0q6TaxcvG85+8EYkbiCux2XtWG2mkc47Ng2A77BQu9+DqIOJldST4HgPkuea7dvKSj5VgX3P1d4rW8Tg==}
@@ -5315,7 +5316,6 @@ snapshots:
       '@node-rs/argon2-win32-arm64-msvc': 2.0.2
       '@node-rs/argon2-win32-ia32-msvc': 2.0.2
       '@node-rs/argon2-win32-x64-msvc': 2.0.2
-    optional: true
 
   '@opentelemetry/api@1.10.0': {}
 
@@ -7933,12 +7933,13 @@ snapshots:
     dependencies:
       graceful-fs: 4.2.11
 
-  wative-core@2.5.7(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6):
+  wative-core@2.6.3(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6):
     dependencies:
       '@coral-xyz/anchor': 0.30.1(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6)
       '@noble/ciphers': 2.2.0
       '@noble/curves': 1.9.7
       '@noble/hashes': 1.8.0
+      '@node-rs/argon2': 2.0.2
       '@scure/bip39': 2.2.0
       '@solana/web3.js': 1.98.4(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6)
       bs58: 5.0.0
@@ -7946,8 +7947,6 @@ snapshots:
       micro-ed25519-hdkey: 0.1.2
       tslib: 2.6.2
       tweetnacl: 1.0.3
-    optionalDependencies:
-      '@node-rs/argon2': 2.0.2
     transitivePeerDependencies:
       - bufferutil
       - encoding

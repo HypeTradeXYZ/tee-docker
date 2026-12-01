@@ -2,7 +2,6 @@ import { lstat, readdir, realpath, rm } from 'node:fs/promises';
 import { relative, resolve, sep } from 'node:path';
 import { Inject, Injectable } from '@nestjs/common';
 import {
-  HybridProvider,
   HybridProviderV3,
   Workspace,
   WativeError,
@@ -275,29 +274,6 @@ class ExistingOnlyHybridProviderV3 extends HybridProviderV3 {
   }
 }
 
-class ExistingOnlyHybridProvider extends HybridProvider {
-  private readonly guard = new ExistingOnlyGuard();
-
-  enableWrites(): void {
-    this.guard.enableWrites();
-  }
-
-  protected override async _write(path: string, data: Uint8Array): Promise<void> {
-    this.guard.assertWritesEnabled();
-    await super._write(path, data);
-  }
-
-  protected override async _remove(path: string): Promise<void> {
-    this.guard.assertWritesEnabled();
-    await super._remove(path);
-  }
-
-  protected override async _ensureDir(path: string): Promise<void> {
-    if (!this.guard.enabled) await this.guard.assertDirectoryExists(path);
-    await super._ensureDir(path);
-  }
-}
-
 class ExistingOnlyGuard extends ExistingOnlyWrites {
   override enableWrites(): void {
     super.enableWrites();
@@ -317,11 +293,7 @@ class ExistingOnlyGuard extends ExistingOnlyWrites {
 }
 
 function createExistingOnlyProvider(path: string): ExistingOnlyProvider {
-  try {
-    return new ExistingOnlyHybridProviderV3(path);
-  } catch {
-    return new ExistingOnlyHybridProvider(path);
-  }
+  return new ExistingOnlyHybridProviderV3(path);
 }
 
 async function requiredDirectory(path: string, kind: 'root' | 'tenant') {
