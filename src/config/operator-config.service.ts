@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
-import { Injectable } from '@nestjs/common';
-import { TenantsConfigSchema, TtlSchema, type Limits, type RawTenant, type Tenant } from './schemas';
+import { Injectable, Logger } from '@nestjs/common';
+import { TenantsConfigSchema, TtlSchema, unknownTenantConfigKeys, type Limits, type RawTenant, type Tenant } from './schemas';
 import type { Paths } from './paths';
 
 /**
@@ -30,6 +30,9 @@ export class OperatorConfigService {
     }
 
     const parsed = TenantsConfigSchema.parse(raw);
+    for (const key of unknownTenantConfigKeys(raw)) {
+      new Logger(OperatorConfigService.name).warn(`tenants.json: ignoring unknown key ${key}; check its spelling`);
+    }
     return new OperatorConfigService(parsed.tenants.map(normalizeTenant));
   }
 

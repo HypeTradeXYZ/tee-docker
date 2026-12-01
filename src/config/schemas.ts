@@ -86,6 +86,27 @@ export const TenantSchema = z.object({
     .optional(),
 });
 
+/** Keys in the operator config that the schema does not know (zod drops them silently, so a misspelled limit would vanish); `_`-prefixed keys are deliberate comments and markers. */
+export function unknownTenantConfigKeys(raw: unknown): string[] {
+  const found: string[] = [];
+  const check = (value: unknown, known: readonly string[], path: string): void => {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return;
+    for (const key of Object.keys(value)) {
+      if (!known.includes(key) && !key.startsWith('_')) found.push(path === '' ? key : `${path}.${key}`);
+    }
+  };
+  check(raw, ['tenants'], '');
+  const tenants = typeof raw === 'object' && raw !== null ? (raw as { tenants?: unknown }).tenants : undefined;
+  if (!Array.isArray(tenants)) return found;
+  tenants.forEach((tenant: unknown, index) => {
+    check(tenant, Object.keys(TenantSchema.shape), `tenants.${index}`);
+    if (typeof tenant !== 'object' || tenant === null) return;
+    check((tenant as { limits?: unknown }).limits, Object.keys(LimitsSchema.shape), `tenants.${index}.limits`);
+    check((tenant as { ttl?: unknown }).ttl, Object.keys(TtlSchema.shape), `tenants.${index}.ttl`);
+  });
+  return found;
+}
+
 export const TenantsConfigSchema = z
   .object({ tenants: z.array(TenantSchema) })
   .superRefine((cfg, ctx) => {

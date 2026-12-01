@@ -32,13 +32,24 @@ async function main() {
   // Imported from the build so this validates with exactly the schema the
   // service runs, not a copy that can drift away from it.
   let TenantsConfigSchema;
+  let unknownTenantConfigKeys;
   try {
-    ({ TenantsConfigSchema } = await import('../dist/config/schemas.js'));
+    ({ TenantsConfigSchema, unknownTenantConfigKeys } = await import('../dist/config/schemas.js'));
   } catch {
     throw new Error('run `pnpm build` first — this checks against the compiled schema');
   }
 
   const parsed = TenantsConfigSchema.safeParse(raw);
+  const unknown = unknownTenantConfigKeys(raw);
+  if (parsed.success && unknown.length > 0) {
+    // The service boots past these but ignores them, which is how a misspelled
+    // limit silently falls back to its default; fail here so the typo is seen.
+    process.stderr.write(`${target} has keys the service ignores:\n\n`);
+    for (const key of unknown) process.stderr.write(`  ${key}\n`);
+    process.stderr.write('\nCheck their spelling against the documented tenant fields.\n');
+    process.exitCode = 1;
+    return;
+  }
   if (parsed.success) {
     const count = parsed.data.tenants.length;
     process.stdout.write(`ok — ${count} tenant${count === 1 ? '' : 's'} accepted\n`);
