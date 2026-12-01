@@ -22,7 +22,7 @@ import {
   type DurablePressure,
   type SessionCapacity,
 } from './session-capacity';
-import type { AccountUnlockFailure, AccountUnlockLimiter } from '../auth/account-unlock-limiter';
+import { AccountUnlockLimiter } from '../auth/account-unlock-limiter';
 import { WalletTagsService } from './wallet-tags.service';
 import { ActivityLog } from '../observability/activity-log.service';
 import { flushReports, reportBackgroundFailure } from '../observability/sentry-report';
@@ -104,8 +104,6 @@ export interface Session {
   lastUsedAt: number;
   /** Account unlock episodes and deny tombstones. Live deadlines never slide. */
   readonly accounts: Map<string, AccountCustody>;
-  /** Explicit-unlock failure state, shared by every lease on this session. */
-  readonly unlockFailures: Map<string, AccountUnlockFailure>;
   accountTimer: NodeJS.Timeout | null;
   accountTimerGeneration: number;
 }
@@ -190,6 +188,7 @@ export class SessionRegistry implements OnApplicationShutdown {
     @Optional() private readonly activity?: ActivityLog,
     @Optional() @Inject(DURABLE_PRESSURE) pressure?: DurablePressure,
     @Optional() private readonly admission?: CoreAdmission,
+    @Optional() private readonly unlockLimiter?: AccountUnlockLimiter,
   ) {
     this.#now = clock ?? Date.now;
     this.#accountScheduler = scheduler ?? systemAccountCustodyScheduler;
@@ -491,7 +490,6 @@ export class SessionRegistry implements OnApplicationShutdown {
           unusable: false,
           lastUsedAt: now,
           accounts: new Map(),
-          unlockFailures: new Map(),
           accountTimer: null,
           accountTimerGeneration: 0,
         };
@@ -650,6 +648,7 @@ export class SessionRegistry implements OnApplicationShutdown {
       // Retain this tombstone on either filesystem or ledger failure. A retry
       // re-enters here, while mint and provisioning remain fail-closed.
       await removeStorageAndLedger();
+      this.unlockLimiter?.forgetWorkspace(tenantId, workspaceSlug);
       if (this.#workspaces.get(key) === entry) this.#workspaces.delete(key);
     });
   }
@@ -956,7 +955,7 @@ export class SessionRegistry implements OnApplicationShutdown {
         this.failClosedAccountUnlock(session, slug, account, wasLocked, before);
         throw err;
       }
-    });
+    }, { coldVault: account.hasOwnPassword });
     const now = this.#now();
     if (this.sessionHardExpired(session, now)) {
       session.unusable = true;
@@ -1018,7 +1017,7 @@ export class SessionRegistry implements OnApplicationShutdown {
 
   clearAccountCustody(session: Session, slug: string): void {
     session.accounts.delete(slug);
-    session.unlockFailures.delete(slug);
+    this.unlockLimiter?.forget(session.tenantId, session.workspaceSlug, slug);
     this.scheduleAccountTimer(session);
   }
 

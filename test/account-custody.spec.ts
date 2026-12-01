@@ -56,7 +56,6 @@ describe('fixed account unlock episodes', () => {
       storageIdentity: { device: 1, inode: 1, realPath: '/workspace' },
       unusable: false,
       accounts: new Map(),
-      unlockFailures: new Map(),
       accountTimer: null,
       accountTimerGeneration: 0,
     };
@@ -226,15 +225,8 @@ describe('fixed account unlock episodes', () => {
     now = 9_000;
     registry.recordAccountExposure(session, 'shared');
     expect(session.accounts.get('shared')).toEqual({ state: 'live', expiresAt: 10_000 });
-    session.unlockFailures.set('shared', {
-      failures: 1,
-      lastFailureAt: now,
-      nextAllowedAt: now + 1,
-      expiresAt: now + 10,
-    });
     registry.clearAccountCustody(session, 'shared');
     expect(session.accounts.has('shared')).toBe(false);
-    expect(session.unlockFailures.has('shared')).toBe(false);
   });
 
   it('retires the session if manual zeroization fails', async () => {

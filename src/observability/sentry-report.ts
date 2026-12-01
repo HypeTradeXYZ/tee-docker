@@ -237,6 +237,22 @@ export function reportLedgerPoisoned(failure: unknown): void {
   }
 }
 
+/** Report a Cold Vault account locked out after repeated wrong passwords: the tenant only, never a slug or the attempt. */
+export function reportAccountLockout(tenantId: string): void {
+  try {
+    if (!sentryActive() || !admit('security:account-lockout')) return;
+    Sentry.withIsolationScope(freshScope(), () => {
+      Sentry.withScope(freshScope(), (scope) => {
+        scope.setTags({ [CAPTURE_TAG]: 'security', site: 'account-lockout', tenantId });
+        scope.setLevel('warning');
+        Sentry.captureMessage('an account was locked out after repeated wrong passwords');
+      });
+    });
+  } catch {
+    return;
+  }
+}
+
 /** Report a refused boot; the ledger lock is released first, so this only costs exit latency. */
 export async function reportBootFailure(failure: unknown): Promise<void> {
   try {

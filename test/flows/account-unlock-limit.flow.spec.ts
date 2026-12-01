@@ -87,7 +87,7 @@ describe('account-unlock-limit-flow', () => {
     await unlock(resetSlug, 'blocked-after-success').expect(429);
   });
 
-  it('shares one bucket across sibling leases and revokes the session at five failures', async () => {
+  it('shares one bucket across sibling leases and locks only that account for four hours at five failures', async () => {
     const concurrent = await Promise.all([
       unlock(lockoutSlug, 'wrong-a', tokens[0]),
       unlock(lockoutSlug, 'wrong-b', tokens[1]),
@@ -99,13 +99,20 @@ describe('account-unlock-limit-flow', () => {
       await unlock(lockoutSlug, `wrong-${delay}`, tokens[0]).expect(401);
     }
 
-    await http().get('/v1/workspace').set(bearer(tokens[0])).expect(401);
-    await http().get('/v1/workspace').set(bearer(tokens[1])).expect(401);
+    await http().get('/v1/workspace').set(bearer(tokens[0])).expect(200);
+    await http().get('/v1/workspace').set(bearer(tokens[1])).expect(200);
 
-    // A genuine remint gets a fresh session-local failure map; the tenant-wide
-    // rolling KDF budget deliberately remains spent.
+    const locked = await unlock(lockoutSlug, ACCOUNT_PASSWORD, tokens[1]);
+    expect(locked.status).toBe(429);
+    expect(locked.body.error).toMatchObject({ code: 'account_unlock_rate_limited' });
+    expect(locked.headers['retry-after']).toBe('14400');
+
     const replacement = await mint();
-    await http().get('/v1/workspace').set(bearer(replacement)).expect(200);
+    await unlock(lockoutSlug, ACCOUNT_PASSWORD, replacement).expect(429);
+    await unlock(resetSlug, ACCOUNT_PASSWORD, replacement).expect(204);
+
+    now += 4 * 3600 * 1000;
+    await unlock(lockoutSlug, ACCOUNT_PASSWORD, replacement).expect(204);
   });
 });
 

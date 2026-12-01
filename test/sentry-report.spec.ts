@@ -2,6 +2,7 @@ import * as Sentry from '@sentry/nestjs';
 import { WativeError } from 'wative-core';
 import { sentryOptions } from '../src/observability/sentry-config';
 import {
+  reportAccountLockout,
   reportBackgroundFailure,
   reportBootFailure,
   reportFatal,
@@ -185,6 +186,15 @@ describe('reporting while Sentry is initialised', () => {
     expect(event.tags).toMatchObject({ 'tee.capture': 'background', site: 'ledger-poisoned' });
     expect(values(event).join()).toContain('restart required');
     expect(JSON.stringify(envelopes)).not.toContain('treasury.db');
+  });
+
+  it('reports an account lockout as a warning that names only the tenant', async () => {
+    reportAccountLockout('acme');
+    await Sentry.flush(1000);
+    const [event] = events();
+    expect(event.level).toBe('warning');
+    expect(event.tags).toMatchObject({ 'tee.capture': 'security', site: 'account-lockout', tenantId: 'acme' });
+    expect(JSON.stringify(envelopes)).not.toMatch(/vault|desk-a/);
   });
 
   it('rate-caps a flood of the same failure code', async () => {
