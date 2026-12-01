@@ -1153,6 +1153,7 @@ describe('Cold Vault accounts are not exposed by creation (L-07)', () => {
     };
     const service = new AccountsService(
       {
+        acquireCore: async () => () => undefined,
         recordAccountExposure,
         requireAccount: jest.fn(),
         syncWalletCount: jest.fn().mockResolvedValue(undefined),
@@ -1188,6 +1189,7 @@ describe('Cold Vault accounts are not exposed by creation (L-07)', () => {
     };
     const service = new AccountsService(
       {
+        acquireCore: async () => () => undefined,
         recordAccountExposure,
         requireAccount: jest.fn(),
         syncWalletCount: jest.fn().mockResolvedValue(undefined),

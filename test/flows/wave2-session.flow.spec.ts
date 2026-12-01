@@ -5,6 +5,7 @@ import { Workspace } from 'wative-core';
 import { hashApiSecret } from '../../src/auth/secret';
 import { OperatorConfigService } from '../../src/config/operator-config.service';
 import { SessionRegistry } from '../../src/session/session.registry';
+import { CoreAdmission } from '../../src/session/core-admission';
 import {
   authHeaders,
   boot,
@@ -654,6 +655,42 @@ describe('workspace request queue', () => {
       await hold;
       const wallets = await http().get(`/v1/accounts/${slug}/wallets`).set(bearer(token)).expect(200);
       expect(wallets.body.wallets).toHaveLength(1);
+    } finally {
+      await h.close();
+    }
+  });
+});
+
+describe('process-wide core admission', () => {
+  it('answers 503 core_busy while derive, unlock and open slots are taken, refunding a refused cold mint', async () => {
+    const h = await boot({ env: { TEE_CORE_OP_WAIT_MS: '200', TEE_MINT_RATE_LIMIT: '3' } });
+    try {
+      const http = () => request(h.app.getHttpServer());
+      const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
+      for (const slug of ['desk-c', 'desk-d']) {
+        await http().post('/v1/workspaces').set(authHeaders()).send({ slug, password: WS_PASSWORD }).expect(201);
+      }
+      const token = (await http().post('/v1/auth/token').set(authHeaders())
+        .send({ workspace: 'desk-c', password: WS_PASSWORD }).expect(201)).body.token as string;
+      const slug = (await http().post('/v1/accounts').set(bearer(token))
+        .send({ displayName: 'Admitted', kind: 'HD' }).expect(201)).body.account.slug as string;
+
+      const release = await h.app.get(CoreAdmission).acquire();
+      const derive = await http().post(`/v1/accounts/${slug}/wallets`).set(bearer(token)).send({ count: 1 });
+      expect(derive.status).toBe(503);
+      expect(derive.body.error).toMatchObject({ code: 'service_busy', details: { reason: 'core_busy' } });
+      expect(derive.headers['retry-after']).toBe('2');
+      for (let i = 0; i < 3; i++) {
+        const cold = await http().post('/v1/auth/token').set(authHeaders())
+          .send({ workspace: 'desk-d', password: WS_PASSWORD });
+        expect(cold.status).toBe(503);
+      }
+      release();
+
+      await http().post('/v1/auth/token').set(authHeaders()).send({ workspace: 'desk-d', password: WS_PASSWORD }).expect(201);
+      await http().post(`/v1/accounts/${slug}/wallets`).set(bearer(token)).send({ count: 1 }).expect(201);
+      const wallets = await http().get(`/v1/accounts/${slug}/wallets`).set(bearer(token)).expect(200);
+      expect(wallets.body.wallets).toHaveLength(2);
     } finally {
       await h.close();
     }

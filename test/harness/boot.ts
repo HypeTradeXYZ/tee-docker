@@ -100,6 +100,7 @@ export async function boot(options: BootOptions = {}): Promise<Harness> {
     // deliberately low value.
     TEE_MINT_RATE_LIMIT: '1000',
     TEE_ACCOUNT_CREATE_RATE_LIMIT: '1000',
+    TEE_CORE_OP_WAIT_MS: '60000',
     TEE_MAX_UNLOCKED_WORKSPACES: '32',
     TEE_MAX_TOKEN_LEASES_PER_WORKSPACE: '64',
     ...(options.env ?? {}),

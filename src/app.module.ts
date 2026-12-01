@@ -65,6 +65,7 @@ import {
   AccountCreationLimiter,
   accountCreationRateFromEnv,
 } from './session/account-creation-limiter';
+import { CORE_ADMISSION_CONFIG, CoreAdmission, coreAdmissionConfigFromEnv } from './session/core-admission';
 import { ActivityLog } from './observability/activity-log.service';
 import { ACTIVITY_CONFIG, activityConfigFromEnv } from './observability/activity-config';
 import { RequestActivityInterceptor } from './observability/request-activity.interceptor';
@@ -125,6 +126,8 @@ import { RequestActivityInterceptor } from './observability/request-activity.int
     { provide: ACCOUNT_CREATION_CLOCK, useValue: Date.now },
     { provide: ACCOUNT_CREATION_RATE, useFactory: () => accountCreationRateFromEnv() },
     AccountCreationLimiter,
+    { provide: CORE_ADMISSION_CONFIG, useFactory: () => coreAdmissionConfigFromEnv() },
+    CoreAdmission,
     { provide: WORKSPACE_CREATION_CONFIG, useFactory: workspaceCreationConfigFromEnv },
     WorkspaceCreationLimiter,
     WorkspaceStorageService,

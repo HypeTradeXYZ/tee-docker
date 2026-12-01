@@ -7,7 +7,7 @@ import type { AppRequest, CredentialLevel } from '../common/http';
 import { invalidBodyMessage } from '../common/invalid-body';
 import type { Tenant } from '../config/schemas';
 import type { Session } from '../session/session.registry';
-import { isSessionCapacity, SessionRegistry } from '../session/session.registry';
+import { isAdmissionRefusal, SessionRegistry } from '../session/session.registry';
 import { assertValidSlug } from '../workspaces/workspace-paths';
 import { tierOf, type ApiKeyTier } from './api-key.service';
 import { JwtService } from './jwt.service';
@@ -75,7 +75,7 @@ export class AuthController {
     const refund = this.rateLimit.check(tenant.id);
 
     const grant = await this.sessions.create(tenant, workspace, parsed.data.password, scopes).catch((error: unknown) => {
-      if (isSessionCapacity(error)) refund();
+      if (isAdmissionRefusal(error)) refund();
       throw error;
     });
     let signed: { token: string; exp: number };

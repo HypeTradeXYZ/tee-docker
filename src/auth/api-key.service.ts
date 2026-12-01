@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { TeeError } from '../common/tee-error';
 import type { Tenant } from '../config/schemas';
-import { isSessionCapacity, SessionRegistry, type LeaseBinding } from '../session/session.registry';
+import { isAdmissionRefusal, SessionRegistry, type LeaseBinding } from '../session/session.registry';
 import { validateRecipient } from '../export/seal';
 import { JwtService } from './jwt.service';
 import { AccountUnlockLimiter } from './account-unlock-limiter';
@@ -117,7 +117,7 @@ export class ApiKeyService {
       TIER_SCOPES[tier],
       binding,
     ).catch((error: unknown) => {
-      if (isSessionCapacity(error)) refundCharge();
+      if (isAdmissionRefusal(error)) refundCharge();
       throw error;
     });
     // The lease is live now. Verify the target on the shared core handle UNDER

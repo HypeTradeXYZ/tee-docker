@@ -11,6 +11,7 @@ import {
 } from '../workspaces/workspace-storage.service';
 import { workspacePath } from '../workspaces/workspace-paths';
 import { AsyncMutex, KeyedMutex, QueueRefusal, type QueueLimits } from './async-mutex';
+import { CoreAdmission, serviceBusy, type CoreMode } from './core-admission';
 import {
   DEFAULT_API_KEYS_PER_WALLET,
   DEFAULT_MAX_QUEUED_REQUESTS,
@@ -187,6 +188,7 @@ export class SessionRegistry implements OnApplicationShutdown {
     @Optional() private readonly walletTags?: WalletTagsService,
     @Optional() private readonly activity?: ActivityLog,
     @Optional() @Inject(DURABLE_PRESSURE) pressure?: DurablePressure,
+    @Optional() private readonly admission?: CoreAdmission,
   ) {
     this.#now = clock ?? Date.now;
     this.#accountScheduler = scheduler ?? systemAccountCustodyScheduler;
@@ -267,6 +269,11 @@ export class SessionRegistry implements OnApplicationShutdown {
     const note = (err: unknown): void => {
       failures.push(err);
     };
+    try {
+      this.admission?.close();
+    } catch (err) {
+      note(err);
+    }
 
     // Custody first. Book-keeping that can throw must not abort the run before
     // a single handle is locked, so every step is individually guarded.
@@ -441,76 +448,94 @@ export class SessionRegistry implements OnApplicationShutdown {
       // entry. The guarded provider repeats this check at open time.
       await this.storage.assertExisting(tenant.id, workspaceSlug);
       this.assertHandleCapacity(tenant);
-      entry = { key, tenantId: tenant.id, workspaceSlug, state: 'opening' };
-      this.#workspaces.set(key, entry);
-
+      const releaseCore = await this.acquireCore('request');
       try {
-        let session: Session | undefined;
-        await this.storage.openExisting(tenant.id, workspaceSlug, password, (handle, identity) => {
-          const now = this.#now();
-          session = {
-            sid: randomUUID(),
-            tenantId: tenant.id,
-            workspaceSlug,
-            handle,
-            password,
-            passwordDigest: digestPassword(password),
-            idleExpiresAt: now + tenant.ttl.workspaceIdleSec * 1000,
-            absoluteExpiresAt: now + tenant.ttl.workspaceAbsoluteSec * 1000,
-            accountTtlSec: tenant.ttl.accountAbsoluteSec,
-            leases: new Map(),
-            mutex: new AsyncMutex(),
-            storageIdentity: identity,
-            unusable: false,
-            lastUsedAt: now,
-            accounts: new Map(),
-            unlockFailures: new Map(),
-            accountTimer: null,
-            accountTimerGeneration: 0,
-          };
-          // Attach the returned handle before any fallible post-open work. If
-          // storage validation, reconciliation, or shutdown cleanup fails,
-          // this becomes the same fail-closed tombstone as a normal close.
-          entry.session = session;
-        });
-        if (!session) throw new Error('workspace storage opener returned without a handle');
-        if (this.#shuttingDown) throw expired('application is shutting down');
-
-        // A prior tag replacement may have stopped between core's individual
-        // account writes. Restore its durable old-value snapshot before this
-        // handle can receive a lease.
-        await this.walletTags?.recoverWorkspace(session);
-
-        // A fresh handle must agree with the ledger before it is published.
-        await this.syncWalletCount(session);
-
-        entry.state = 'active';
-        entry.session = session;
-        this.#sessions.set(session.sid, session);
-        const grant = this.addLease(session, scopes, binding);
-        this.logger.log(`session opened: ${tenant.id}/${workspaceSlug} (${session.sid})`);
-        this.activity?.emit('session', {
-          event: 'opened',
-          tenant: tenant.id,
-          workspace: workspaceSlug,
-          sid: session.sid,
-        });
-        return grant;
-      } catch (err) {
-        if (entry.session) {
-          try {
-            await this.closeEntry(entry);
-          } catch (lockErr) {
-            throw new AggregateError(
-              [err, lockErr],
-              `failed to initialize and close singleton workspace ${key}`,
-            );
-          }
-        }
-        if (this.#workspaces.get(key) === entry) this.#workspaces.delete(key);
-        throw err;
+        this.assertHandleCapacity(tenant);
+        return await this.openCold(tenant, key, workspaceSlug, password, scopes, binding);
+      } finally {
+        releaseCore();
       }
     }));
+  }
+
+  private async openCold(
+    tenant: Tenant,
+    key: string,
+    workspaceSlug: string,
+    password: string,
+    scopes: readonly string[],
+    binding: LeaseBinding,
+  ): Promise<SessionGrant> {
+    if (this.#shuttingDown) throw expired('application is shutting down');
+    const entry: WorkspaceEntry = { key, tenantId: tenant.id, workspaceSlug, state: 'opening' };
+    this.#workspaces.set(key, entry);
+
+    try {
+      let session: Session | undefined;
+      await this.storage.openExisting(tenant.id, workspaceSlug, password, (handle, identity) => {
+        const now = this.#now();
+        session = {
+          sid: randomUUID(),
+          tenantId: tenant.id,
+          workspaceSlug,
+          handle,
+          password,
+          passwordDigest: digestPassword(password),
+          idleExpiresAt: now + tenant.ttl.workspaceIdleSec * 1000,
+          absoluteExpiresAt: now + tenant.ttl.workspaceAbsoluteSec * 1000,
+          accountTtlSec: tenant.ttl.accountAbsoluteSec,
+          leases: new Map(),
+          mutex: new AsyncMutex(),
+          storageIdentity: identity,
+          unusable: false,
+          lastUsedAt: now,
+          accounts: new Map(),
+          unlockFailures: new Map(),
+          accountTimer: null,
+          accountTimerGeneration: 0,
+        };
+        // Attach the returned handle before any fallible post-open work. If
+        // storage validation, reconciliation, or shutdown cleanup fails,
+        // this becomes the same fail-closed tombstone as a normal close.
+        entry.session = session;
+      });
+      if (!session) throw new Error('workspace storage opener returned without a handle');
+      if (this.#shuttingDown) throw expired('application is shutting down');
+
+      // A prior tag replacement may have stopped between core's individual
+      // account writes. Restore its durable old-value snapshot before this
+      // handle can receive a lease.
+      await this.walletTags?.recoverWorkspace(session);
+
+      // A fresh handle must agree with the ledger before it is published.
+      await this.syncWalletCount(session);
+
+      entry.state = 'active';
+      entry.session = session;
+      this.#sessions.set(session.sid, session);
+      const grant = this.addLease(session, scopes, binding);
+      this.logger.log(`session opened: ${tenant.id}/${workspaceSlug} (${session.sid})`);
+      this.activity?.emit('session', {
+        event: 'opened',
+        tenant: tenant.id,
+        workspace: workspaceSlug,
+        sid: session.sid,
+      });
+      return grant;
+    } catch (err) {
+      if (entry.session) {
+        try {
+          await this.closeEntry(entry);
+        } catch (lockErr) {
+          throw new AggregateError(
+            [err, lockErr],
+            `failed to initialize and close singleton workspace ${key}`,
+          );
+        }
+      }
+      if (this.#workspaces.get(key) === entry) this.#workspaces.delete(key);
+      throw err;
+    }
   }
 
   /**
@@ -535,40 +560,56 @@ export class SessionRegistry implements OnApplicationShutdown {
         throw new TeeError('TEE_WORKSPACE_IN_USE', `workspace "${workspaceSlug}" is in use`);
       }
       this.assertHandleCapacity(tenant);
-      const entry: WorkspaceEntry = {
-        key,
-        tenantId,
-        workspaceSlug,
-        state: 'opening',
-      };
-      this.#workspaces.set(key, entry);
+      const releaseCore = await this.acquireCore('request');
       try {
-        const result = await provision((handle) => {
-          if (entry.provisioningHandle && entry.provisioningHandle !== handle) {
-            throw new Error(`provisioning attempted to replace core handle for ${key}`);
-          }
-          entry.provisioningHandle = handle;
-        });
-        if (entry.provisioningHandle) await this.closeProvisioningEntry(entry);
-        else if (this.#workspaces.get(key) === entry) this.#workspaces.delete(key);
-        return result;
-      } catch (error) {
-        if (!entry.provisioningHandle) {
-          if (this.#workspaces.get(key) === entry) this.#workspaces.delete(key);
-          throw error;
-        }
-        entry.state = 'closing';
-        try {
-          await this.closeProvisioningEntry(entry);
-        } catch (lockError) {
-          throw new AggregateError(
-            [error, lockError],
-            `provisioning and core-handle cleanup both failed for ${key}`,
-          );
-        }
-        throw error;
+        this.assertHandleCapacity(tenant);
+        return await this.provisionAdmitted(key, tenantId, workspaceSlug, provision);
+      } finally {
+        releaseCore();
       }
     }));
+  }
+
+  private async provisionAdmitted<T>(
+    key: string,
+    tenantId: string,
+    workspaceSlug: string,
+    provision: (retainHandle: (handle: Workspace) => void) => Promise<T>,
+  ): Promise<T> {
+    if (this.#shuttingDown) throw expired('application is shutting down');
+    const entry: WorkspaceEntry = {
+      key,
+      tenantId,
+      workspaceSlug,
+      state: 'opening',
+    };
+    this.#workspaces.set(key, entry);
+    try {
+      const result = await provision((handle) => {
+        if (entry.provisioningHandle && entry.provisioningHandle !== handle) {
+          throw new Error(`provisioning attempted to replace core handle for ${key}`);
+        }
+        entry.provisioningHandle = handle;
+      });
+      if (entry.provisioningHandle) await this.closeProvisioningEntry(entry);
+      else if (this.#workspaces.get(key) === entry) this.#workspaces.delete(key);
+      return result;
+    } catch (error) {
+      if (!entry.provisioningHandle) {
+        if (this.#workspaces.get(key) === entry) this.#workspaces.delete(key);
+        throw error;
+      }
+      entry.state = 'closing';
+      try {
+        await this.closeProvisioningEntry(entry);
+      } catch (lockError) {
+        throw new AggregateError(
+          [error, lockError],
+          `provisioning and core-handle cleanup both failed for ${key}`,
+        );
+      }
+      throw error;
+    }
   }
 
   /**
@@ -811,13 +852,17 @@ export class SessionRegistry implements OnApplicationShutdown {
     session.unusable = true;
   }
 
+  async acquireCore(mode: CoreMode = 'request'): Promise<() => void> {
+    return this.admission ? this.admission.acquire(mode) : () => undefined;
+  }
+
   private trackLifecycleJob<T>(job: Promise<T>): Promise<T> {
     this.#lifecycleJobs.add(job);
     void job.finally(() => this.#lifecycleJobs.delete(job)).catch(() => undefined);
     return job;
   }
 
-  async requireAccount(session: Session, slug: string): Promise<Account> {
+  async requireAccount(session: Session, slug: string, mode: CoreMode = 'request'): Promise<Account> {
     const account = this.findAccount(session, slug);
     const now = this.#now();
     const custody = session.accounts.get(slug);
@@ -831,11 +876,14 @@ export class SessionRegistry implements OnApplicationShutdown {
       && !(custody?.state === 'locked' && custody.reason === 'manual')
     ) {
       const wasLocked = account.locked;
+      const releaseCore = wasLocked ? await this.acquireCore(mode) : undefined;
       try {
         if (account.locked) await account.tryUnlock();
       } catch (err) {
         this.failClosedAccountUnlock(session, slug, account, wasLocked);
         throw err;
+      } finally {
+        releaseCore?.();
       }
       this.recordAccountExposure(session, slug, now);
       return account;
@@ -855,17 +903,35 @@ export class SessionRegistry implements OnApplicationShutdown {
       throw accountLocked(slug);
     }
     const wasLocked = account.locked;
+    const releaseCore = wasLocked ? await this.acquireCore(mode) : undefined;
     try {
       if (account.locked) await account.tryUnlock();
     } catch (err) {
       this.failClosedAccountUnlock(session, slug, account, wasLocked);
       throw err;
+    } finally {
+      releaseCore?.();
     }
     this.recordAccountExposure(session, slug, this.#now());
     return account;
   }
 
   async unlockAccount(
+    session: Session,
+    slug: string,
+    password: string,
+    limiter: AccountUnlockLimiter,
+    idleSec: number,
+  ): Promise<void> {
+    const releaseCore = await this.acquireCore('request');
+    try {
+      await this.unlockAccountAdmitted(session, slug, password, limiter, idleSec);
+    } finally {
+      releaseCore();
+    }
+  }
+
+  private async unlockAccountAdmitted(
     session: Session,
     slug: string,
     password: string,
@@ -1642,16 +1708,17 @@ export function isSessionCapacity(error: unknown): boolean {
   return error instanceof TeeError && error.code === 'TEE_SESSION_CAPACITY';
 }
 
+/** True for every refusal create() raises before any password check or key derivation: capacity, or the core-admission 503. */
+export function isAdmissionRefusal(error: unknown): boolean {
+  return isSessionCapacity(error) || (error instanceof TeeError && error.code === 'TEE_SERVICE_BUSY');
+}
+
 function capacityError(scope: 'workspace' | 'tenant' | 'process', limit: number): TeeError {
   return new TeeError(
     'TEE_SESSION_CAPACITY',
     'unlocked workspace capacity reached; close a session or retry later',
     { scope, limit },
   );
-}
-
-function serviceBusy(reason: string): TeeError {
-  return new TeeError('TEE_SERVICE_BUSY', 'the workspace is busy', { retryAfterSec: 2, reason });
 }
 
 function expired(reason: string): TeeError {

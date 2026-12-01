@@ -8,6 +8,7 @@ import { normalizeAccountDisplayName } from './account-display-name';
 import { hasDamagedAccounts } from './damaged-accounts';
 import { forgetAccount, indexNewWallets } from './signer-index';
 import { AccountCreationLimiter } from './account-creation-limiter';
+import type { CoreMode } from './core-admission';
 
 const ACCOUNT_PASSWORD_POLICY = new PasswordPolicy();
 
@@ -124,8 +125,9 @@ export class AccountsService {
     tenant: Tenant,
     slug: string,
     count: number,
+    mode: CoreMode = 'request',
   ): Promise<{ before: number; after: number }> {
-    const account = await this.sessions.requireAccount(session, slug);
+    const account = await this.sessions.requireAccount(session, slug, mode);
     if (account.organizationType !== 'HD') {
       throw new TeeError('TEE_UNSUPPORTED_FOR_KIND', 'only an HD account can derive wallets');
     }
@@ -135,7 +137,7 @@ export class AccountsService {
       const result = await account.deriveWallets(count);
       indexNewWallets(session.handle, account, before);
       return result;
-    });
+    }, undefined, mode);
   }
 
   async importPrivateKey(session: Session, tenant: Tenant, slug: string, pk: string, vm?: 'evm' | 'svm'): Promise<Wallet> {
@@ -203,10 +205,19 @@ export class AccountsService {
     adding: number,
     mutate: () => Promise<T>,
     refundBeforeCore?: () => void,
+    mode: CoreMode = 'request',
   ): Promise<T> {
+    let releaseCore: () => void;
+    try {
+      releaseCore = await this.sessions.acquireCore(mode);
+    } catch (error) {
+      refundBeforeCore?.();
+      throw error;
+    }
     try {
       await this.reserveWallets(session, tenant, adding);
     } catch (error) {
+      releaseCore();
       refundBeforeCore?.();
       throw error;
     }
@@ -215,6 +226,7 @@ export class AccountsService {
     try {
       result = await mutate();
     } catch (coreError) {
+      releaseCore();
       // In 2.5.1 the provider can persist bytes and then throw before updating
       // the live collection for account create, derive, or import. Even the
       // error code is not evidence of write ordering: a provider can commit
@@ -223,6 +235,7 @@ export class AccountsService {
       this.sessions.markUnusable(session);
       throw coreError;
     }
+    releaseCore();
 
     await this.settleOrRetire(session);
     return result;

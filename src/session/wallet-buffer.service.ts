@@ -116,7 +116,7 @@ export class WalletBufferService {
 
   /** Background, under the session mutex: refill to a batch when below watermark. */
   private async replenish(session: Session, tenant: Tenant, slug: string): Promise<void> {
-    const account = await this.sessions.requireAccount(session, slug);
+    const account = await this.sessions.requireAccount(session, slug, 'background');
     if (account.organizationType !== 'HD') return;
     // A prior job may have already refilled while this one waited on the mutex.
     if (this.unallocatedCount(account) >= this.config.lowWatermark) return;
@@ -124,7 +124,7 @@ export class WalletBufferService {
     const headroom = Math.max(0, tenant.limits.maxWallets - walletTotal);
     const toDerive = Math.min(this.config.batchSize, headroom);
     if (toDerive <= 0) return;
-    await this.accounts.deriveWallets(session, tenant, slug, toDerive);
+    await this.accounts.deriveWallets(session, tenant, slug, toDerive, 'background');
     this.logger.log(`buffer replenished ${tenant.id}/${slug} by ${toDerive}`);
   }
 }
