@@ -7,6 +7,7 @@ import { CurrentSession, WorkspaceGuard } from '../auth/workspace.guard';
 import { RequireScopes, ScopesGuard } from '../auth/scopes.guard';
 import { AccountScopeGuard, WalletScopeGuard } from '../auth/scope-binding.guard';
 import { SessionRegistry, type Session } from './session.registry';
+import { assertTypedDataBounds, type TypedDataInput } from './typed-data-bounds';
 
 const SignMessage = z.object({
   address: z.string().min(1).max(128),
@@ -154,6 +155,7 @@ export class SignController {
     if (!Object.prototype.hasOwnProperty.call(payload.data.types, payload.data.primaryType)) {
       throw new TeeError('TEE_INVALID_BODY', 'primaryType must name one of the structs in types');
     }
+    assertTypedDataBounds(parsed.data.typedData as TypedDataInput);
 
     // Falls back to the address's own network rather than defaulting to a
     // chain the caller never named — a signed transaction is a bearer

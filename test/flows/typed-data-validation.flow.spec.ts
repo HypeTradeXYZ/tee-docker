@@ -1,5 +1,6 @@
 import request from 'supertest';
 import { authHeaders, boot, DEFAULT_TENANT, type Harness } from '../harness/boot';
+import { seaportBulk } from '../fixtures/eip712-payloads';
 
 const WS_PASSWORD = 'Workspace-Passw0rd!x';
 
@@ -14,6 +15,10 @@ const WS_PASSWORD = 'Workspace-Passw0rd!x';
  * shape refused below is one core refuses too. The first block pins the other
  * direction — payloads core deliberately signs must keep signing, or this
  * check has silently become a breaking change for callers who already work.
+ *
+ * The one exception is the size bound in the last block: core would sign
+ * those payloads, but hashing them stalls the whole process, so they are
+ * refused before core sees them. Real-world payloads must stay well inside it.
  */
 describe('typed-data-validation-flow', () => {
   let harness: Harness;
@@ -205,6 +210,42 @@ describe('typed-data-validation-flow', () => {
     it('signs when the domain names no chain at all', async () => {
       const res = await sign({ domain, types, primaryType: 'Msg', message }, 8453);
       expect(res.status).toBe(200);
+    });
+  });
+
+  describe('typed data too costly to hash is refused before core sees it', () => {
+    const tooLarge = 'typedData is too large to sign';
+
+    it('signs the largest real-world payload that fits the body limit', async () => {
+      const { typedData, chainId } = seaportBulk(7, 58);
+      const res = await sign(typedData, chainId);
+      expect(res.status).toBe(200);
+      expect(res.body.signature).toMatch(/^0x[0-9a-f]+$/i);
+    });
+
+    it('refuses a message array past the work budget', async () => {
+      const res = await sign({ domain, types: { Root: [{ name: 'xs', type: 'uint8[]' }] }, primaryType: 'Root', message: { xs: Array(5_000).fill(1) } }, 1);
+      expect(res.status).toBe(400);
+      expect(res.body.error).toMatchObject({ code: 'invalid_body', message: tooLarge });
+    });
+
+    it('refuses an oversized array carried in the domain', async () => {
+      const res = await sign({
+        domain: { ...domain, xs: Array(5_000).fill(1) },
+        types: { ...types, EIP712Domain: [{ name: 'name', type: 'string' }, { name: 'version', type: 'string' }, { name: 'xs', type: 'uint8[]' }] },
+        primaryType: 'Msg',
+        message,
+      }, 1);
+      expect(res.status).toBe(400);
+      expect(res.body.error).toMatchObject({ code: 'invalid_body', message: tooLarge });
+    });
+
+    it('refuses too many types without echoing their names', async () => {
+      const many = Object.fromEntries(Array.from({ length: 65 }, (_, i) => [`SECRET${i}`, [{ name: 'x', type: 'uint8' }]]));
+      const res = await sign({ domain, types: { ...many, Msg: types.Msg }, primaryType: 'Msg', message }, 1);
+      expect(res.status).toBe(400);
+      expect(res.body.error.message).toBe('typedData declares more than 64 types');
+      expect(JSON.stringify(res.body)).not.toContain('SECRET');
     });
   });
 });
