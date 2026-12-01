@@ -178,22 +178,33 @@ describe('mint-rate-limit-flow', () => {
       }
     });
 
-    it('refunds an api-key mint refused at the lease cap', async () => {
-      const h = await bootAtLeaseCap('2');
+    it('refunds an api-key mint refused at the unlocked-workspace cap', async () => {
+      const h = await boot({
+        env: { TEE_MINT_RATE_LIMIT: '3' },
+        tenants: [{ ...DEFAULT_TENANT, limits: { ...DEFAULT_TENANT.limits, maxUnlockedWorkspaces: 1 } }],
+      });
       try {
         const http2 = () => request(h.app.getHttpServer());
-        const token = (await http2().post('/v1/auth/token').set(authHeaders())
+        const bearer = (t: string) => ({ authorization: `Bearer ${t}` });
+        for (const slug of ['desk-a', 'desk-b']) {
+          await http2().post('/v1/workspaces').set(authHeaders()).send({ slug, password: WS_PASSWORD }).expect(201);
+        }
+        const tokenA = (await http2().post('/v1/auth/token').set(authHeaders())
           .send({ workspace: 'desk-a', password: WS_PASSWORD }).expect(201)).body.token as string;
-        const account = (await http2().post('/v1/accounts').set({ authorization: `Bearer ${token}` })
+        const account = (await http2().post('/v1/accounts').set(bearer(tokenA))
           .send({ displayName: 'refund account', kind: 'HD' }).expect(201)).body.account.slug as string;
+        await http2().delete('/v1/auth/token').set(bearer(tokenA)).expect(204);
+        const tokenB = (await http2().post('/v1/auth/token').set(authHeaders())
+          .send({ workspace: 'desk-b', password: WS_PASSWORD }).expect(201)).body.token as string;
         for (let i = 0; i < 5; i++) {
           const res = await http2().post('/v1/auth/api-key').set(authHeaders())
             .send({ workspace: 'desk-a', password: WS_PASSWORD, account });
           expect(res.status).toBe(429);
           expect(res.body.error.code).toBe('session_capacity_exceeded');
         }
-        await http2().post('/v1/auth/token').set(authHeaders())
-          .send({ workspace: 'desk-b', password: WS_PASSWORD }).expect(201);
+        await http2().delete('/v1/auth/token').set(bearer(tokenB)).expect(204);
+        await http2().post('/v1/auth/api-key').set(authHeaders())
+          .send({ workspace: 'desk-a', password: WS_PASSWORD, account }).expect(201);
       } finally {
         await h.close();
       }

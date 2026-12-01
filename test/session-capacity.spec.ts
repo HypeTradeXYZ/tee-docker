@@ -2,7 +2,7 @@ import { sessionCapacityFromEnv } from '../src/session/session-capacity';
 import { LimitsSchema } from '../src/config/schemas';
 
 describe('sessionCapacityFromEnv', () => {
-  const names = ['TEE_MAX_UNLOCKED_WORKSPACES', 'TEE_MAX_TOKEN_LEASES_PER_WORKSPACE'] as const;
+  const names = ['TEE_MAX_UNLOCKED_WORKSPACES', 'TEE_MAX_TOKEN_LEASES_PER_WORKSPACE', 'TEE_MAX_API_KEYS_PER_WALLET'] as const;
   const previous = new Map(names.map((name) => [name, process.env[name]]));
 
   afterEach(() => {
@@ -14,7 +14,7 @@ describe('sessionCapacityFromEnv', () => {
 
   it('applies finite positive defaults', () => {
     for (const name of names) delete process.env[name];
-    expect(sessionCapacityFromEnv()).toEqual({ process: 32, leasesPerWorkspace: 64 });
+    expect(sessionCapacityFromEnv()).toEqual({ process: 32, leasesPerWorkspace: 64, apiKeysPerWallet: 4 });
   });
 
   it.each(['', '0', '-1', '1.5', 'NaN', 'Infinity', '9007199254740992'])(
@@ -26,6 +26,13 @@ describe('sessionCapacityFromEnv', () => {
       );
     },
   );
+
+  it('rejects an invalid per-wallet API key budget', () => {
+    process.env.TEE_MAX_API_KEYS_PER_WALLET = '0';
+    expect(() => sessionCapacityFromEnv()).toThrow(
+      'TEE_MAX_API_KEYS_PER_WALLET must be a positive safe integer',
+    );
+  });
 
   it('rejects an invalid token lease capacity', () => {
     process.env.TEE_MAX_TOKEN_LEASES_PER_WORKSPACE = '0';

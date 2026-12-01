@@ -156,6 +156,7 @@ export class ApiKeyService {
           );
         }
       });
+      await this.sessions.admitDurable(grant.session, grant.lease.jti);
 
       const signed = this.jwt.sign(
         {

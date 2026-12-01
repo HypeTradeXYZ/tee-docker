@@ -54,9 +54,18 @@ describe('api-key-capacity-flow', () => {
       .expect(201)
       .then((res) => res.body.token as string);
 
+  const mintWalletKey = (slug: string, account: string, walletId: number) =>
+    http()
+      .post('/v1/auth/api-key')
+      .set(authHeaders())
+      .send({ workspace: slug, password: WS_PASSWORD, account, walletId })
+      .expect(201)
+      .then((res) => res.body.token as string);
+
   beforeAll(async () => {
     harness = await boot({
       custodyClock,
+      env: { TEE_MAX_TOKEN_LEASES_PER_WORKSPACE: '2' },
       tenants: [
         {
           ...DEFAULT_TENANT,
@@ -121,6 +130,38 @@ describe('api-key-capacity-flow', () => {
     await whoami(keyC).expect(200);
     expect(evictionCount(warn)).toBe(before);
 
+    warn.mockRestore();
+  });
+
+  it("budgets durable keys per wallet, evicting that wallet's least-recently-used key, and never takes a workspace token's slot", async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const mintToken = () =>
+      http().post('/v1/auth/token').set(authHeaders()).send({ workspace: 'desk-a', password: WS_PASSWORD });
+    const token = (await mintToken().expect(201)).body.token as string;
+    const account = (
+      await http().post('/v1/accounts').set(bearer(token)).send({ displayName: 'Budget', kind: 'HD' }).expect(201)
+    ).body.account.slug as string;
+    const accountKey = await mintDurable('desk-a', account);
+    const keys: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      keys.push(await mintWalletKey('desk-a', account, 0));
+      now += 1000;
+    }
+    await whoami(keys[0]!).expect(200);
+    now += 1000;
+
+    const fifth = await mintWalletKey('desk-a', account, 0);
+
+    await whoami(keys[1]!).expect(401);
+    for (const key of [keys[0]!, keys[2]!, keys[3]!, fifth, accountKey]) await whoami(key).expect(200);
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ event: 'durable_key_evicted', reason: 'binding', workspaceSlug: 'desk-a' }),
+    );
+
+    await mintToken().expect(201);
+    const third = await mintToken();
+    expect(third.status).toBe(429);
+    expect(third.body.error.details).toMatchObject({ scope: 'workspace', limit: 2 });
     warn.mockRestore();
   });
 });

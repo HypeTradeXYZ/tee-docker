@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { Workspace } from 'wative-core';
 import type { Paths } from '../src/config/paths';
 import type { Tenant } from '../src/config/schemas';
@@ -1686,5 +1687,190 @@ describe('SessionRegistry durable-pin lease issuance', () => {
 
     await registry.onApplicationShutdown();
     open.mockRestore();
+  });
+});
+
+describe('SessionRegistry durable key budgets', () => {
+  let now = 1_000_000;
+  const clock = (): number => now;
+  let open: jest.SpyInstance;
+  let scheduled: number[];
+
+  beforeEach(() => {
+    now = 1_000_000;
+    scheduled = [];
+    const handle = {
+      accounts: [],
+      lock: jest.fn<Promise<void>, []>().mockResolvedValue(undefined),
+      close: jest.fn<Promise<void>, []>().mockResolvedValue(undefined),
+    } as unknown as Workspace;
+    open = jest.spyOn(Workspace, 'open').mockResolvedValue(handle);
+  });
+
+  afterEach(() => {
+    open.mockRestore();
+    jest.restoreAllMocks();
+  });
+
+  function build(
+    capacity: { process: number; leasesPerWorkspace: number; apiKeysPerWallet?: number },
+    pressure = { on: false },
+  ): SessionRegistry {
+    const draft = {
+      tenants: {
+        acme: {
+          walletTotal: 0,
+          workspaces: [{ slug: 'desk-a', createdAt: new Date(0).toISOString(), walletCount: 0 }],
+        },
+      },
+    };
+    const state = {
+      close: async () => undefined,
+      tenant: () => draft.tenants.acme,
+      mutate: async <T>(fn: (value: typeof draft) => T): Promise<T> => fn(draft),
+    } as unknown as ServiceStateService;
+    const scheduler = {
+      set: (_callback: () => void, delayMs: number) => {
+        scheduled.push(delayMs);
+        return { unref: () => undefined } as unknown as NodeJS.Timeout;
+      },
+      clear: () => undefined,
+    };
+    return new SessionRegistry(
+      { dataRoot: '/tmp/session-registry-durable-budget-test' } as Paths,
+      state,
+      capacity,
+      testStorage,
+      clock,
+      scheduler,
+      undefined,
+      undefined,
+      { underPressure: () => pressure.on },
+    );
+  }
+
+  const tenant = tenantFixture();
+  const walletKey = (acct: string, wid: number) => ({ durable: true, account: acct, wallet: { acct, wid } });
+  const accountKey = (acct: string) => ({ durable: true, account: acct });
+
+  async function mint(registry: SessionRegistry, binding: Parameters<SessionRegistry['create']>[4]) {
+    const grant = await registry.create(tenant, 'desk-a', 'password', ['read'], binding);
+    if (binding?.durable) await registry.admitDurable(grant.session, grant.lease.jti);
+    now += 10;
+    return grant;
+  }
+
+  const alive = (registry: SessionRegistry, grant: Awaited<ReturnType<typeof mint>>) =>
+    registry.get(
+      grant.session.sid,
+      grant.lease.jti,
+      'acme',
+      'desk-a',
+      grant.lease.scopes,
+      900,
+      false,
+      {
+        ...(grant.lease.account !== undefined ? { account: grant.lease.account } : {}),
+        ...(grant.lease.wallet !== undefined ? { wallet: grant.lease.wallet } : {}),
+      },
+    ) !== null;
+
+  it('counts only workspace tokens against the per-workspace lease cap', async () => {
+    const registry = build({ process: 2, leasesPerWorkspace: 2 });
+    for (let wid = 0; wid < 3; wid++) await mint(registry, walletKey('app', wid));
+    await mint(registry, {});
+    await mint(registry, {});
+    await expect(mint(registry, {})).rejects.toMatchObject({
+      code: 'TEE_SESSION_CAPACITY',
+      details: { scope: 'workspace', limit: 2 },
+    });
+    await registry.onApplicationShutdown();
+  });
+
+  it("evicts only the full wallet's least-recently-used key", async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const registry = build({ process: 2, leasesPerWorkspace: 64 });
+    const walletA = [];
+    for (let i = 0; i < 4; i++) walletA.push(await mint(registry, walletKey('app', 0)));
+    const others = [];
+    for (let i = 0; i < 4; i++) others.push(await mint(registry, walletKey('app', 1)));
+    for (let i = 0; i < 4; i++) others.push(await mint(registry, accountKey('app')));
+    others.push(await mint(registry, {}));
+
+    const fifth = await mint(registry, walletKey('app', 0));
+
+    expect(alive(registry, walletA[0]!)).toBe(false);
+    for (const grant of [...walletA.slice(1), fifth, ...others]) expect(alive(registry, grant)).toBe(true);
+    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ event: 'durable_key_evicted', reason: 'binding' }));
+    expect(registry.diagnostics()).toMatchObject({ durableKeysPerWalletCap: 4, durableKeysEvicted: 1 });
+    await registry.onApplicationShutdown();
+  });
+
+  it('picks the victim by last use, not by mint order', async () => {
+    const registry = build({ process: 2, leasesPerWorkspace: 64 });
+    const keys = [];
+    for (let i = 0; i < 4; i++) keys.push(await mint(registry, walletKey('app', 0)));
+    expect(alive(registry, keys[0]!)).toBe(true);
+    now += 10;
+
+    await mint(registry, walletKey('app', 0));
+
+    expect(alive(registry, keys[0]!)).toBe(true);
+    expect(alive(registry, keys[1]!)).toBe(false);
+    await registry.onApplicationShutdown();
+  });
+
+  it('ends concurrent mints on one wallet with exactly the budget', async () => {
+    const registry = build({ process: 2, leasesPerWorkspace: 64 });
+    await mint(registry, {});
+    const grants = await Promise.all(Array.from({ length: 10 }, () => mint(registry, walletKey('app', 0))));
+    const session = grants[0]!.session;
+    const onWallet = [...session.leases.values()].filter((lease) => lease.wallet?.wid === 0);
+    expect(onWallet).toHaveLength(4);
+    expect(onWallet.every((lease) => lease.pending === undefined)).toBe(true);
+    await registry.onApplicationShutdown();
+  });
+
+  it('never evicts for a key whose mint failed before admission', async () => {
+    const registry = build({ process: 2, leasesPerWorkspace: 64 });
+    const keys = [];
+    for (let i = 0; i < 4; i++) keys.push(await mint(registry, walletKey('app', 0)));
+    const failed = await registry.create(tenant, 'desk-a', 'password', ['read'], walletKey('app', 0));
+    await registry.release(failed.session.sid, failed.lease.jti);
+    for (const grant of keys) expect(alive(registry, grant)).toBe(true);
+    await registry.onApplicationShutdown();
+  });
+
+  it("evicts the workspace's least-recently-used key under memory pressure and re-arms the unpinned account", async () => {
+    const pressure = { on: false };
+    const registry = build({ process: 2, leasesPerWorkspace: 64 }, pressure);
+    await mint(registry, {});
+    const cold = await mint(registry, walletKey('cold', 0));
+    registry.recordAccountExposure(cold.session, 'cold', now);
+    const warm = await mint(registry, walletKey('warm', 0));
+
+    pressure.on = true;
+    await mint(registry, walletKey('warm', 1));
+
+    expect(alive(registry, cold)).toBe(false);
+    expect(alive(registry, warm)).toBe(true);
+    const custody = cold.session.accounts.get('cold');
+    expect(custody).toMatchObject({ state: 'live' });
+    expect((custody as { expiresAt: number }).expiresAt).toBeLessThanOrEqual(now + 300_000);
+    expect(scheduled.at(-1)).toBeLessThanOrEqual(300_000);
+    await registry.onApplicationShutdown();
+  });
+
+  it("re-arms an account's custody when a failed mint releases its only durable key", async () => {
+    const registry = build({ process: 2, leasesPerWorkspace: 64 });
+    await mint(registry, {});
+    const failed = await registry.create(tenant, 'desk-a', 'password', ['read'], accountKey('cold'));
+    registry.recordAccountExposure(failed.session, 'cold', now);
+    expect((failed.session.accounts.get('cold') as { expiresAt: number }).expiresAt).toBeGreaterThan(now + 1e12);
+
+    await registry.release(failed.session.sid, failed.lease.jti);
+
+    expect((failed.session.accounts.get('cold') as { expiresAt: number }).expiresAt).toBeLessThanOrEqual(now + 300_000);
+    await registry.onApplicationShutdown();
   });
 });

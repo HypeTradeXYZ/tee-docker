@@ -11,7 +11,14 @@ import {
 } from '../workspaces/workspace-storage.service';
 import { workspacePath } from '../workspaces/workspace-paths';
 import { AsyncMutex, KeyedMutex } from './async-mutex';
-import { SESSION_CAPACITY, type SessionCapacity } from './session-capacity';
+import {
+  DEFAULT_API_KEYS_PER_WALLET,
+  DURABLE_PRESSURE,
+  noDurablePressure,
+  SESSION_CAPACITY,
+  type DurablePressure,
+  type SessionCapacity,
+} from './session-capacity';
 import type { AccountUnlockFailure, AccountUnlockLimiter } from '../auth/account-unlock-limiter';
 import { WalletTagsService } from './wallet-tags.service';
 import { ActivityLog } from '../observability/activity-log.service';
@@ -53,6 +60,8 @@ export interface TokenLease {
   /** A durable lease pins its session + bound account unlocked until restart. */
   readonly durable?: boolean;
   expiresAt: number;
+  lastUsedAt: number;
+  pending?: boolean;
 }
 
 export type AccountCustody =
@@ -112,6 +121,14 @@ export interface SessionRegistryDiagnostics {
   readonly liveLeases: number;
   readonly durableLeases: number;
   readonly leasesPerWorkspaceCap: number;
+  readonly durableKeysPerWalletCap: number;
+  readonly durableKeysEvicted: number;
+}
+
+/** Live durable keys of one session, counted per pinned account slug so pin checks stay O(1) however many keys accumulate. */
+interface DurableIndex {
+  count: number;
+  readonly byAccount: Map<string, number>;
 }
 
 interface WorkspaceEntry {
@@ -154,6 +171,9 @@ export class SessionRegistry implements OnApplicationShutdown {
   #shuttingDown = false;
   readonly #now: AccountCustodyClock;
   readonly #accountScheduler: AccountCustodyScheduler;
+  readonly #durable = new WeakMap<Session, DurableIndex>();
+  readonly #pressure: DurablePressure;
+  #durableEvictions = 0;
 
   constructor(
     @Inject(PATHS) private readonly paths: Paths,
@@ -164,9 +184,11 @@ export class SessionRegistry implements OnApplicationShutdown {
     @Optional() @Inject(ACCOUNT_CUSTODY_SCHEDULER) scheduler?: AccountCustodyScheduler,
     @Optional() private readonly walletTags?: WalletTagsService,
     @Optional() private readonly activity?: ActivityLog,
+    @Optional() @Inject(DURABLE_PRESSURE) pressure?: DurablePressure,
   ) {
     this.#now = clock ?? Date.now;
     this.#accountScheduler = scheduler ?? systemAccountCustodyScheduler;
+    this.#pressure = pressure ?? noDurablePressure;
     this.#sweeper = setInterval(() => {
       void this.runSweep().catch((err) => {
         this.logger.error(`session sweep failed: ${String(err)}`);
@@ -391,7 +413,7 @@ export class SessionRegistry implements OnApplicationShutdown {
             throw err;
           }
           this.assertPassword(session, password);
-          this.assertLeaseCapacity(session);
+          this.assertLeaseCapacity(session, binding);
           // A durable ("stay-exposed") lease pins this handle resident until
           // restart, so the session's original absolute deadline no longer caps
           // its lifetime and must not veto a new lease. Once that deadline has
@@ -630,6 +652,7 @@ export class SessionRegistry implements OnApplicationShutdown {
 
     if (touchIdle) this.touch(session, idleSec, now);
     session.lastUsedAt = now;
+    lease.lastUsedAt = now;
     return { session, lease };
   }
 
@@ -660,7 +683,7 @@ export class SessionRegistry implements OnApplicationShutdown {
     const key = workspaceKey(session.tenantId, session.workspaceSlug);
     await this.#lifecycle.runExclusive(key, async () => {
       if (this.#sessions.get(sid) !== session) return;
-      session.leases.delete(jti);
+      this.removeLease(session, jti);
       if (session.leases.size === 0) {
         const entry = this.#workspaces.get(key);
         if (entry?.session === session) await this.closeEntry(entry);
@@ -690,7 +713,7 @@ export class SessionRegistry implements OnApplicationShutdown {
     return this.#lifecycle.runExclusive(key, async () => {
       if (this.#sessions.get(session.sid) !== session) return true;
       for (const [jti, lease] of session.leases) {
-        if (lease.expiresAt <= now) session.leases.delete(jti);
+        if (lease.expiresAt <= now) this.removeLease(session, jti);
       }
       if (session.leases.size > 0) return false;
       const entry = this.#workspaces.get(key);
@@ -1006,7 +1029,10 @@ export class SessionRegistry implements OnApplicationShutdown {
     };
     bookkeep('clearAccountTimer', () => this.clearAccountTimer(session));
     bookkeep('sessions.delete', () => { this.#sessions.delete(session.sid); });
-    bookkeep('leases.clear', () => session.leases.clear());
+    bookkeep('leases.clear', () => {
+      session.leases.clear();
+      this.#durable.delete(session);
+    });
     await session.mutex.runExclusive(async () => {
       try {
         // Evicting for good: close() zeroizes secrets (it locks first) AND releases
@@ -1054,7 +1080,7 @@ export class SessionRegistry implements OnApplicationShutdown {
     scopes: readonly string[],
     binding: LeaseBinding = {},
   ): SessionGrant {
-    this.assertLeaseCapacity(session);
+    this.assertLeaseCapacity(session, binding);
     let jti: string;
     do jti = randomUUID(); while (session.leases.has(jti));
     const now = this.#now();
@@ -1075,15 +1101,106 @@ export class SessionRegistry implements OnApplicationShutdown {
       ...(binding.inquiryExpiresAt !== undefined
         ? { inquiryExpiresAt: binding.inquiryExpiresAt }
         : {}),
-      ...(durable ? { durable: true } : {}),
+      ...(durable ? { durable: true, pending: true } : {}),
+      lastUsedAt: now,
     };
     session.leases.set(jti, lease);
+    if (durable) this.indexDurable(session, lease, 1);
     session.lastUsedAt = now;
     return { session, lease, exp };
   }
 
-  private assertLeaseCapacity(session: Session): void {
-    if (session.leases.size >= this.capacity.leasesPerWorkspace) {
+  async admitDurable(session: Session, jti: string): Promise<void> {
+    const key = workspaceKey(session.tenantId, session.workspaceSlug);
+    await this.#lifecycle.runExclusive(key, () => {
+      const lease = session.leases.get(jti);
+      if (this.#sessions.get(session.sid) !== session || !lease?.durable) {
+        throw expired('the session closed before the key was issued');
+      }
+      const admitted = [...session.leases.values()].filter(
+        (other) => other.durable === true && other.pending !== true && other.jti !== jti,
+      );
+      const binding = bindingKey(lease);
+      const siblings = admitted.filter((other) => bindingKey(other) === binding);
+      const budget = this.capacity.apiKeysPerWallet ?? DEFAULT_API_KEYS_PER_WALLET;
+      let evicted = 0;
+      while (siblings.length >= budget) {
+        const victim = leastRecentlyUsed(siblings);
+        siblings.splice(siblings.indexOf(victim), 1);
+        this.evictDurableKey(session, victim, 'binding');
+        evicted += 1;
+      }
+      if (evicted === 0 && admitted.length > 0 && this.#pressure.underPressure()) {
+        this.evictDurableKey(session, leastRecentlyUsed(admitted), 'pressure');
+      }
+      delete lease.pending;
+      lease.lastUsedAt = this.#now();
+    });
+  }
+
+  private evictDurableKey(session: Session, lease: TokenLease, reason: 'binding' | 'pressure'): void {
+    this.removeLease(session, lease.jti);
+    this.#durableEvictions += 1;
+    const account = lease.wallet?.acct ?? lease.account;
+    this.logger.warn({
+      event: 'durable_key_evicted',
+      reason,
+      tenantId: session.tenantId,
+      workspaceSlug: session.workspaceSlug,
+      sid: session.sid,
+      accountSlug: account,
+      walletId: lease.wallet?.wid,
+      key: lease.jti.slice(0, 8),
+    });
+    this.activity?.emit('lease', {
+      event: 'evicted',
+      reason,
+      tenant: session.tenantId,
+      workspace: session.workspaceSlug,
+      account,
+      wallet: lease.wallet?.wid,
+      key: lease.jti.slice(0, 8),
+    });
+  }
+
+  private removeLease(session: Session, jti: string): void {
+    const lease = session.leases.get(jti);
+    if (!lease) return;
+    session.leases.delete(jti);
+    if (lease.durable !== true) return;
+    this.indexDurable(session, lease, -1);
+    let unpinned = false;
+    const now = this.#now();
+    for (const slug of pinnedSlugs(lease)) {
+      const custody = session.accounts.get(slug);
+      if (this.isAccountPinned(session, slug) || custody?.state !== 'live') continue;
+      const ordinary = Math.min(now + session.accountTtlSec * 1000, session.absoluteExpiresAt);
+      if (custody.expiresAt > ordinary) {
+        session.accounts.set(slug, { state: 'live', expiresAt: ordinary });
+        unpinned = true;
+      }
+    }
+    if (unpinned) this.scheduleAccountTimer(session);
+  }
+
+  private indexDurable(session: Session, lease: TokenLease, delta: 1 | -1): void {
+    let index = this.#durable.get(session);
+    if (!index) {
+      index = { count: 0, byAccount: new Map() };
+      this.#durable.set(session, index);
+    }
+    index.count += delta;
+    for (const slug of pinnedSlugs(lease)) {
+      const next = (index.byAccount.get(slug) ?? 0) + delta;
+      if (next > 0) index.byAccount.set(slug, next);
+      else index.byAccount.delete(slug);
+    }
+  }
+
+  private assertLeaseCapacity(session: Session, binding: LeaseBinding): void {
+    if (binding.durable === true) return;
+    const tokens = session.leases.size - (this.#durable.get(session)?.count ?? 0);
+    if (tokens >= this.capacity.leasesPerWorkspace) {
       throw capacityError('workspace', this.capacity.leasesPerWorkspace);
     }
   }
@@ -1108,6 +1225,8 @@ export class SessionRegistry implements OnApplicationShutdown {
       liveLeases,
       durableLeases,
       leasesPerWorkspaceCap: this.capacity.leasesPerWorkspace,
+      durableKeysPerWalletCap: this.capacity.apiKeysPerWallet ?? DEFAULT_API_KEYS_PER_WALLET,
+      durableKeysEvicted: this.#durableEvictions,
     };
   }
 
@@ -1198,7 +1317,7 @@ export class SessionRegistry implements OnApplicationShutdown {
     const session = entry.session;
     if (this.sessionExpired(session, now) || session.unusable) return false;
     for (const [jti, lease] of session.leases) {
-      if (lease.expiresAt <= now) session.leases.delete(jti);
+      if (lease.expiresAt <= now) this.removeLease(session, jti);
     }
     return session.leases.size > 0;
   }
@@ -1236,18 +1355,12 @@ export class SessionRegistry implements OnApplicationShutdown {
 
   /** True while any live durable ("stay-exposed") lease references this session. */
   private hasDurableLease(session: Session): boolean {
-    for (const lease of session.leases.values()) {
-      if (lease.durable) return true;
-    }
-    return false;
+    return (this.#durable.get(session)?.count ?? 0) > 0;
   }
 
   /** True when a live durable lease binds this account, directly or via a wallet. */
   private isAccountPinned(session: Session, slug: string): boolean {
-    for (const lease of session.leases.values()) {
-      if (lease.durable && (lease.account === slug || lease.wallet?.acct === slug)) return true;
-    }
-    return false;
+    return this.#durable.get(session)?.byAccount.has(slug) ?? false;
   }
 
   private findAccount(session: Session, slug: string): Account {
@@ -1487,6 +1600,29 @@ function sameBinding(lease: TokenLease, binding: LeaseBinding): boolean {
   const bw = binding.wallet;
   if (lw === undefined || bw === undefined) return lw === bw;
   return lw.acct === bw.acct && lw.wid === bw.wid;
+}
+
+/** The budget a durable key counts against: its wallet, or its account when it is account-scoped (a wallet key also carries its account, so never key by account alone). */
+function bindingKey(lease: TokenLease): string {
+  if (lease.wallet !== undefined) return `w:${lease.wallet.acct}\u0000${lease.wallet.wid}`;
+  return lease.account !== undefined ? `a:${lease.account}` : 'ws:';
+}
+
+/** Account slugs a durable lease keeps unlocked. */
+function pinnedSlugs(lease: TokenLease): string[] {
+  const slugs = new Set<string>();
+  if (lease.account !== undefined) slugs.add(lease.account);
+  if (lease.wallet !== undefined) slugs.add(lease.wallet.acct);
+  return [...slugs];
+}
+
+/** Oldest use wins; ties go to the earliest-minted lease (Map insertion order). */
+function leastRecentlyUsed(leases: readonly TokenLease[]): TokenLease {
+  let victim = leases[0]!;
+  for (const lease of leases) {
+    if (lease.lastUsedAt < victim.lastUsedAt) victim = lease;
+  }
+  return victim;
 }
 
 /** True for the capacity refusals create() raises before admitting a lease; a mint charge may be refunded for these. */

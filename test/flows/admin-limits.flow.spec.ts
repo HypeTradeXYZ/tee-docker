@@ -57,6 +57,8 @@ describe('admin limits flow', () => {
         unlockedWorkspaces: expect.any(Number),
         unlockedWorkspacesCap: expect.any(Number),
         durableLeases: expect.any(Number),
+        durableKeysPerWalletCap: 4,
+        durableKeysEvicted: expect.any(Number),
       }),
       ledger: { restartRequired: false },
     });
