@@ -34,11 +34,10 @@ services:
       replicas: 1
       resources:
         limits:
-          # Concurrent workspace creates are CPU-bound on the Argon2 KDF; a
-          # single core serialized them (~8s each under a 5-8 wide burst). Four
-          # cores let concurrent derivations run in parallel. Safe to scale —
-          # only replicas must stay 1 — but raise UV_THREADPOOL_SIZE with it so
-          # libuv can actually use the cores.
+          # The Argon2 KDF, wallet derivation and account unlock run on Node's
+          # main thread, one at a time (TEE_MAX_CONCURRENT_CORE_OPS), so extra
+          # cores do not parallelise them; they serve libuv disk I/O, GC and the
+          # OS. Safe to change — only replicas must stay 1.
           cpus: "4.0"
           memory: "1024M"
         reservations:
@@ -75,9 +74,9 @@ services:
       # deliberately; do not disable the check.
       - TEE_KDF_MAX_PROBE_MS=2500
 
-      # The Argon2 KDF and workspace disk I/O run on the libuv threadpool, so
-      # this caps how many concurrent creates can derive keys at once. Keep it
-      # aligned with the CPU limit above; move the two together.
+      # Workspace disk I/O runs on the libuv threadpool. The Argon2 KDF does
+      # not (it runs on the main thread), so raising this does not speed up
+      # key derivation.
       - UV_THREADPOOL_SIZE=4
 
       - TEE_MAX_UNLOCKED_WORKSPACES=32
