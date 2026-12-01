@@ -174,6 +174,7 @@ export class SessionRegistry implements OnApplicationShutdown {
   readonly #now: AccountCustodyClock;
   readonly #accountScheduler: AccountCustodyScheduler;
   readonly #durable = new WeakMap<Session, DurableIndex>();
+  readonly #overCap = new WeakMap<Session, number>();
   readonly #pressure: DurablePressure;
   #durableEvictions = 0;
 
@@ -375,14 +376,7 @@ export class SessionRegistry implements OnApplicationShutdown {
     // Validate the authenticated path components at the registry boundary as
     // well as in the storage service.
     workspacePath(this.paths.dataRoot, tenant.id, workspaceSlug);
-    // Only a durable admission may evict a durable pin: a transient workspace
-    // token must never destroy a stay-exposed key to obtain a handle. Reclaim
-    // runs BEFORE taking the key lock so eviction never nests one lifecycle key
-    // inside another. (A racing admission may reclaim a slot this call then loses
-    // to the in-lock capacity gate — a bounded wasted eviction, not a hazard.)
-    if (binding.durable === true && !this.hasReusableSession(tenant.id, workspaceSlug)) {
-      await this.reclaimCapacity(tenant);
-    }
+    const durable = binding.durable === true;
     return this.trackLifecycleJob(this.#lifecycle.runExclusive(key, async () => {
       if (this.#shuttingDown) throw expired('application is shutting down');
 
@@ -447,15 +441,79 @@ export class SessionRegistry implements OnApplicationShutdown {
       // Existence errors win over capacity errors and allocate no opening
       // entry. The guarded provider repeats this check at open time.
       await this.storage.assertExisting(tenant.id, workspaceSlug);
-      this.assertHandleCapacity(tenant);
+      this.admitHandle(tenant, durable);
       const releaseCore = await this.acquireCore('request');
       try {
-        this.assertHandleCapacity(tenant);
-        return await this.openCold(tenant, key, workspaceSlug, password, scopes, binding);
+        const overCap = this.admitHandle(tenant, durable);
+        const opened = await this.openCold(tenant, key, workspaceSlug, password, scopes, binding);
+        if (overCap) this.#overCap.set(opened.session, tenant.limits.maxUnlockedWorkspaces);
+        return opened;
       } finally {
         releaseCore();
       }
     }));
+  }
+
+  private admitHandle(tenant: Tenant, durable: boolean): boolean {
+    const charged = this.chargedEntries();
+    const own = charged.filter((entry) => entry.tenantId === tenant.id);
+    const cap = tenant.limits.maxUnlockedWorkspaces;
+    const tenantFull = own.length >= cap;
+    const processFull = charged.length >= this.capacity.process;
+    if (!tenantFull && !processFull) return false;
+    const withinOne = own.length <= cap && charged.length <= this.capacity.process;
+    if (durable && withinOne && this.lruDurable(tenant.id) !== undefined) return true;
+    if (durable && !withinOne) {
+      throw capacityError(tenantFull ? 'tenant' : 'process', tenantFull ? cap : this.capacity.process, 2);
+    }
+    if (tenantFull) throw capacityError('tenant', cap, this.retryWhenFreeable(own));
+    throw capacityError('process', this.capacity.process, this.retryWhenFreeable(charged));
+  }
+
+  private lruDurable(tenantId: string, exclude?: Session): Session | undefined {
+    let victim: Session | undefined;
+    for (const entry of this.#workspaces.values()) {
+      if (entry.state !== 'active' || !entry.session || entry.tenantId !== tenantId) continue;
+      const session = entry.session;
+      if (session === exclude || session.unusable || !this.hasDurableLease(session)) continue;
+      if (!victim || session.lastUsedAt < victim.lastUsedAt) victim = session;
+    }
+    return victim;
+  }
+
+  private async settleOverCap(session: Session, cap: number): Promise<void> {
+    if (this.#shuttingDown) return;
+    const charged = this.chargedEntries();
+    const own = charged.filter((entry) => entry.tenantId === session.tenantId).length;
+    const reason = own > cap ? 'tenant' : charged.length > this.capacity.process ? 'process' : undefined;
+    if (reason === undefined) return;
+    const victim = this.lruDurable(session.tenantId, session);
+    if (!victim) {
+      this.logger.warn({ event: 'over_cap_unsettled', tenantId: session.tenantId, reason });
+      return;
+    }
+    this.logger.warn({
+      event: 'durable_key_evicted',
+      reason,
+      tenantId: victim.tenantId,
+      workspaceSlug: victim.workspaceSlug,
+      sid: victim.sid,
+      keys: victim.leases.size,
+    });
+    this.activity?.emit('session', {
+      event: 'evicted',
+      reason,
+      tenant: victim.tenantId,
+      workspace: victim.workspaceSlug,
+      sid: victim.sid,
+      keys: victim.leases.size,
+    });
+    try {
+      await this.destroy(victim.sid);
+    } catch (err) {
+      this.logger.error(`over-cap eviction failed for ${victim.tenantId}/${victim.workspaceSlug}: ${String(err)}`);
+      reportBackgroundFailure('over-cap-eviction', err, victim.tenantId);
+    }
   }
 
   private async openCold(
@@ -1217,6 +1275,11 @@ export class SessionRegistry implements OnApplicationShutdown {
       delete lease.pending;
       lease.lastUsedAt = this.#now();
     });
+    const cap = this.#overCap.get(session);
+    if (cap !== undefined) {
+      this.#overCap.delete(session);
+      await this.trackLifecycleJob(this.settleOverCap(session, cap));
+    }
   }
 
   private evictDurableKey(session: Session, lease: TokenLease, reason: 'binding' | 'pressure'): void {
@@ -1331,73 +1394,6 @@ export class SessionRegistry implements OnApplicationShutdown {
       (entry) => entry.state !== 'active' || !entry.session || !this.hasDurableLease(entry.session),
     );
     return freeable ? CAPACITY_RETRY_SEC : undefined;
-  }
-
-  /**
-   * Make room for a new workspace handle by evicting the least-recently-used
-   * durable pin — the stay-exposed model's coarse capacity policy. Runs BEFORE
-   * create() takes the new key's lifecycle lock, so an eviction (which locks the
-   * victim's key) never nests one lifecycle key inside another and cannot deadlock
-   * two concurrent evicting mints. Best-effort: if nothing durable can be evicted,
-   * the in-lock assertHandleCapacity still throws the ordinary capacity error.
-   */
-  private async reclaimCapacity(tenant: Tenant): Promise<void> {
-    if (this.#shuttingDown) return;
-    const overTenant =
-      this.chargedEntries().filter((e) => e.tenantId === tenant.id).length
-      >= tenant.limits.maxUnlockedWorkspaces;
-    if (overTenant) {
-      await this.evictLruDurable((entry) => entry.tenantId === tenant.id, 'tenant');
-    }
-    // Process-cap eviction stays within the tenant's OWN pins — one tenant must
-    // never evict another's stay-exposed key. If the process is full of other
-    // tenants' pins, this admission falls through to the ordinary capacity error.
-    if (this.chargedEntries().length >= this.capacity.process) {
-      await this.evictLruDurable((entry) => entry.tenantId === tenant.id, 'process');
-    }
-  }
-
-  /** Evict the LRU durable ("stay-exposed") session matching `match`, if any. */
-  private async evictLruDurable(
-    match: (entry: WorkspaceEntry) => boolean,
-    reason: 'tenant' | 'process',
-  ): Promise<void> {
-    let victim: Session | undefined;
-    for (const entry of this.#workspaces.values()) {
-      if (entry.state !== 'active' || !entry.session || !match(entry)) continue;
-      const session = entry.session;
-      if (session.unusable || !this.hasDurableLease(session)) continue;
-      if (!victim || session.lastUsedAt < victim.lastUsedAt) victim = session;
-    }
-    if (!victim) return;
-    this.logger.warn({
-      event: 'durable_key_evicted',
-      reason,
-      tenantId: victim.tenantId,
-      workspaceSlug: victim.workspaceSlug,
-      sid: victim.sid,
-      keys: victim.leases.size,
-    });
-    this.activity?.emit('session', {
-      event: 'evicted',
-      reason,
-      tenant: victim.tenantId,
-      workspace: victim.workspaceSlug,
-      sid: victim.sid,
-      keys: victim.leases.size,
-    });
-    await this.destroy(victim.sid);
-  }
-
-  /** True when this workspace already has a live session a new lease can reuse. */
-  private hasReusableSession(tenantId: string, workspaceSlug: string): boolean {
-    const entry = this.#workspaces.get(workspaceKey(tenantId, workspaceSlug));
-    return (
-      entry?.state === 'active'
-      && entry.session !== undefined
-      && !entry.session.unusable
-      && !this.sessionExpired(entry.session)
-    );
   }
 
   private entryInUse(entry: WorkspaceEntry, now = this.#now()): boolean {

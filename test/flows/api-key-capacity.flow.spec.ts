@@ -166,4 +166,16 @@ describe('api-key-capacity-flow', () => {
     expect(third.body.error.details).toMatchObject({ scope: 'workspace', limit: 2 });
     warn.mockRestore();
   });
+
+  it('evicts no pinned workspace for a durable mint at the cap that gives a wrong password', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const wrong = await http()
+      .post('/v1/auth/api-key')
+      .set(authHeaders())
+      .send({ workspace: 'desk-b', password: 'Wrong-Passw0rd!x', account: 'anything' });
+    expect(wrong.status).toBe(401);
+    expect(wrong.body.error.code).toBe('bad_password');
+    expect(evictionCount(warn)).toBe(0);
+    warn.mockRestore();
+  });
 });

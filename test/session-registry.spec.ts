@@ -1,5 +1,5 @@
 import { Logger } from '@nestjs/common';
-import { Workspace } from 'wative-core';
+import { WativeError, Workspace } from 'wative-core';
 import type { Paths } from '../src/config/paths';
 import type { Tenant } from '../src/config/schemas';
 import type { ServiceStateService } from '../src/config/service-state.service';
@@ -1874,6 +1874,112 @@ describe('SessionRegistry durable key budgets', () => {
     await registry.release(failed.session.sid, failed.lease.jti);
 
     expect((failed.session.accounts.get('cold') as { expiresAt: number }).expiresAt).toBeLessThanOrEqual(now + 300_000);
+    await registry.onApplicationShutdown();
+  });
+});
+
+describe('SessionRegistry durable admission over a full cap', () => {
+  let now = 5_000_000;
+  const closes: string[] = [];
+  let opens = 0;
+  let open: jest.SpyInstance;
+
+  beforeEach(() => {
+    now = 5_000_000;
+    closes.length = 0;
+    opens = 0;
+    open = jest.spyOn(Workspace, 'open').mockImplementation((async (options: { path?: string; password?: string }) => {
+      opens += 1;
+      if (options.password !== 'password') throw new WativeError('BAD_PASSWORD', 'workspace password is incorrect');
+      return {
+        accounts: [],
+        lock: jest.fn().mockResolvedValue(undefined),
+        close: jest.fn(async () => { closes.push(String(options.path)); }),
+      } as unknown as Workspace;
+    }) as never);
+  });
+
+  afterEach(() => open.mockRestore());
+
+  function build(): SessionRegistry {
+    const slugs = ['desk-a', 'desk-b', 'desk-c', 'desk-d'];
+    const draft = {
+      tenants: {
+        acme: {
+          walletTotal: 0,
+          workspaces: slugs.map((slug) => ({ slug, createdAt: new Date(0).toISOString(), walletCount: 0 })),
+        },
+      },
+    };
+    const state = {
+      close: async () => undefined,
+      tenant: () => draft.tenants.acme,
+      mutate: async <T>(fn: (value: typeof draft) => T): Promise<T> => fn(draft),
+    } as unknown as ServiceStateService;
+    return new SessionRegistry(
+      { dataRoot: '/tmp/session-registry-overcap-test' } as Paths,
+      state,
+      { process: 8, leasesPerWorkspace: 64 },
+      testStorage,
+      () => now,
+    );
+  }
+
+  const tenant = tenantFixture(2);
+  const key = (acct: string) => ({ durable: true, account: acct });
+
+  async function mint(registry: SessionRegistry, workspace: string, password = 'password') {
+    const grant = await registry.create(tenant, workspace, password, ['read'], key(workspace));
+    await registry.admitDurable(grant.session, grant.lease.jti);
+    now += 10;
+    return grant;
+  }
+
+  it('evicts nothing when a durable mint at the cap has the wrong password', async () => {
+    const registry = build();
+    await mint(registry, 'desk-a');
+    await mint(registry, 'desk-b');
+    await expect(mint(registry, 'desk-c', 'wrong')).rejects.toMatchObject({ code: 'BAD_PASSWORD' });
+    expect(closes).toEqual([]);
+    expect(registry.diagnostics().unlockedWorkspaces).toBe(2);
+    await registry.onApplicationShutdown();
+  });
+
+  it('evicts exactly one pin for concurrent durable mints at the cap, refusing the rest with a short retry', async () => {
+    const registry = build();
+    await mint(registry, 'desk-a');
+    await mint(registry, 'desk-b');
+    const results = await Promise.allSettled([mint(registry, 'desk-c'), mint(registry, 'desk-d')]);
+    const refused = results.filter((result) => result.status === 'rejected');
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(refused).toHaveLength(1);
+    expect((refused[0] as PromiseRejectedResult).reason).toMatchObject({
+      code: 'TEE_SESSION_CAPACITY',
+      details: { scope: 'tenant', limit: 2, retryAfterSec: 2 },
+    });
+    expect(closes).toEqual(['desk-a']);
+    expect(registry.diagnostics().unlockedWorkspaces).toBe(2);
+    await registry.onApplicationShutdown();
+  });
+
+  it('evicts nothing when the over-cap mint fails after opening, before its key is admitted', async () => {
+    const registry = build();
+    await mint(registry, 'desk-a');
+    await mint(registry, 'desk-b');
+    const pending = await registry.create(tenant, 'desk-c', 'password', ['read'], key('desk-c'));
+    await registry.release(pending.session.sid, pending.lease.jti);
+    expect(closes).toEqual(['desk-c']);
+    expect(registry.diagnostics().unlockedWorkspaces).toBe(2);
+    await registry.onApplicationShutdown();
+  });
+
+  it('refuses a durable mint over the cap before opening when the tenant has no pin to evict', async () => {
+    const registry = build();
+    await registry.create(tenant, 'desk-a', 'password', ['read']);
+    await registry.create(tenant, 'desk-b', 'password', ['read']);
+    const before = opens;
+    await expect(mint(registry, 'desk-c')).rejects.toMatchObject({ code: 'TEE_SESSION_CAPACITY', details: { scope: 'tenant' } });
+    expect(opens).toBe(before);
     await registry.onApplicationShutdown();
   });
 });
