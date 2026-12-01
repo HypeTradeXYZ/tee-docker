@@ -7,7 +7,7 @@ import type { AppRequest, CredentialLevel } from '../common/http';
 import { invalidBodyMessage } from '../common/invalid-body';
 import type { Tenant } from '../config/schemas';
 import type { Session } from '../session/session.registry';
-import { SessionRegistry } from '../session/session.registry';
+import { isSessionCapacity, SessionRegistry } from '../session/session.registry';
 import { assertValidSlug } from '../workspaces/workspace-paths';
 import { tierOf, type ApiKeyTier } from './api-key.service';
 import { JwtService } from './jwt.service';
@@ -72,9 +72,12 @@ export class AuthController {
     // Charge once the request is well formed and names a known workspace, and
     // still before create(), so every password comparison is charged even on
     // the warm path that pays no KDF.
-    this.rateLimit.check(tenant.id);
+    const refund = this.rateLimit.check(tenant.id);
 
-    const grant = await this.sessions.create(tenant, workspace, parsed.data.password, scopes);
+    const grant = await this.sessions.create(tenant, workspace, parsed.data.password, scopes).catch((error: unknown) => {
+      if (isSessionCapacity(error)) refund();
+      throw error;
+    });
     let signed: { token: string; exp: number };
     try {
       signed = this.jwt.sign(

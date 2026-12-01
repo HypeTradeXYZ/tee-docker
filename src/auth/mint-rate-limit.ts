@@ -66,8 +66,8 @@ export class MintRateLimiter {
     return [...this.#hits.values()].map((times) => times.length);
   }
 
-  /** Record an attempt, or throw if the tenant is over its budget. */
-  check(tenantId: string): void {
+  /** Record an attempt, or throw if the tenant is over its budget; the returned callback undoes exactly this one charge. */
+  check(tenantId: string): () => void {
     const now = Date.now();
     const cutoff = now - WINDOW_MS;
 
@@ -87,5 +87,13 @@ export class MintRateLimiter {
 
     recent.push(now);
     this.#hits.set(tenantId, recent);
+    let refunded = false;
+    return () => {
+      if (refunded) return;
+      refunded = true;
+      const bucket = this.#hits.get(tenantId);
+      const index = bucket ? bucket.indexOf(now) : -1;
+      if (bucket && index >= 0) bucket.splice(index, 1);
+    };
   }
 }

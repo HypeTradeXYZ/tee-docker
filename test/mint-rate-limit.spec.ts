@@ -179,3 +179,39 @@ describe('mint rate limit bounds and window (L-09)', () => {
     expect((MintRateLimiter.prototype as unknown as Record<string, unknown>).prune).toBeUndefined();
   });
 });
+
+describe('mint charge refund', () => {
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('restores exactly the one slot it charged, and only once', () => {
+    const limiter = new MintRateLimiter(2);
+    const refund = limiter.check('acme');
+    limiter.check('acme');
+    expect(() => limiter.check('acme')).toThrow();
+    refund();
+    expect(() => limiter.check('acme')).not.toThrow();
+    refund();
+    expect(() => limiter.check('acme')).toThrow();
+  });
+
+  it('never touches another tenant\'s budget', () => {
+    const limiter = new MintRateLimiter(1);
+    const refundAcme = limiter.check('acme');
+    limiter.check('globex');
+    refundAcme();
+    expect(() => limiter.check('globex')).toThrow();
+    expect(() => limiter.check('acme')).not.toThrow();
+  });
+
+  it('is a no-op once the charge has aged out of the window', () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-11-30T00:00:00.000Z'));
+    const limiter = new MintRateLimiter(1);
+    const refund = limiter.check('acme');
+    jest.setSystemTime(new Date('2026-11-30T00:01:00.001Z'));
+    limiter.check('acme');
+    refund();
+    expect(() => limiter.check('acme')).toThrow();
+  });
+});

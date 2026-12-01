@@ -76,7 +76,7 @@ export class ApiKeyController {
     if (!this.sessions.knowsWorkspace(tenant.id, workspace)) {
       throw new TeeError('TEE_WORKSPACE_NOT_FOUND', `workspace "${workspace}" not found`);
     }
-    this.rateLimit.check(tenant.id);
+    const refund = this.rateLimit.check(tenant.id);
     return this.apiKeys.mint(tenant, {
       workspace,
       password: parsed.data.password,
@@ -90,6 +90,6 @@ export class ApiKeyController {
       ...(parsed.data.validationDuration !== undefined
         ? { validationDuration: parsed.data.validationDuration }
         : {}),
-    });
+    }, refund);
   }
 }

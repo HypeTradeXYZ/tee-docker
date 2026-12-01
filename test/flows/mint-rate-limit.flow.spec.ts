@@ -137,6 +137,68 @@ describe('mint-rate-limit-flow', () => {
       }
     });
 
+    async function bootAtLeaseCap(limit: string): Promise<Harness> {
+      const h = await boot({ env: { TEE_MINT_RATE_LIMIT: limit, TEE_MAX_TOKEN_LEASES_PER_WORKSPACE: '1' } });
+      for (const slug of ['desk-a', 'desk-b']) {
+        await request(h.app.getHttpServer()).post('/v1/workspaces').set(authHeaders())
+          .send({ slug, password: WS_PASSWORD }).expect(201);
+      }
+      return h;
+    }
+
+    it('refunds a lease-cap rejection, so retries cannot starve other workspaces', async () => {
+      const h = await bootAtLeaseCap('2');
+      try {
+        const mintTo = (workspace: string) => request(h.app.getHttpServer()).post('/v1/auth/token')
+          .set(authHeaders()).send({ workspace, password: WS_PASSWORD });
+        await mintTo('desk-a').expect(201);
+        for (let i = 0; i < 5; i++) {
+          const res = await mintTo('desk-a');
+          expect(res.status).toBe(429);
+          expect(res.body.error.code).toBe('session_capacity_exceeded');
+        }
+        await mintTo('desk-b').expect(201);
+      } finally {
+        await h.close();
+      }
+    });
+
+    it('still charges a wrong password at the lease cap', async () => {
+      const h = await bootAtLeaseCap('2');
+      try {
+        const mintWith = (password: string) => request(h.app.getHttpServer()).post('/v1/auth/token')
+          .set(authHeaders()).send({ workspace: 'desk-a', password });
+        await mintWith(WS_PASSWORD).expect(201);
+        await mintWith('Wrong-Passw0rd!x').expect(401);
+        const third = await mintWith(WS_PASSWORD);
+        expect(third.status).toBe(429);
+        expect(third.body.error.code).toBe('mint_rate_limited');
+      } finally {
+        await h.close();
+      }
+    });
+
+    it('refunds an api-key mint refused at the lease cap', async () => {
+      const h = await bootAtLeaseCap('2');
+      try {
+        const http2 = () => request(h.app.getHttpServer());
+        const token = (await http2().post('/v1/auth/token').set(authHeaders())
+          .send({ workspace: 'desk-a', password: WS_PASSWORD }).expect(201)).body.token as string;
+        const account = (await http2().post('/v1/accounts').set({ authorization: `Bearer ${token}` })
+          .send({ displayName: 'refund account', kind: 'HD' }).expect(201)).body.account.slug as string;
+        for (let i = 0; i < 5; i++) {
+          const res = await http2().post('/v1/auth/api-key').set(authHeaders())
+            .send({ workspace: 'desk-a', password: WS_PASSWORD, account });
+          expect(res.status).toBe(429);
+          expect(res.body.error.code).toBe('session_capacity_exceeded');
+        }
+        await http2().post('/v1/auth/token').set(authHeaders())
+          .send({ workspace: 'desk-b', password: WS_PASSWORD }).expect(201);
+      } finally {
+        await h.close();
+      }
+    });
+
     it('leaves the budget intact for account unlock after malformed mints', async () => {
       const h = await bootWithWorkspace('3');
       try {

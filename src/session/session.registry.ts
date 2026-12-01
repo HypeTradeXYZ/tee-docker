@@ -1485,6 +1485,11 @@ function sameBinding(lease: TokenLease, binding: LeaseBinding): boolean {
   return lw.acct === bw.acct && lw.wid === bw.wid;
 }
 
+/** True for the capacity refusals create() raises before admitting a lease; a mint charge may be refunded for these. */
+export function isSessionCapacity(error: unknown): boolean {
+  return error instanceof TeeError && error.code === 'TEE_SESSION_CAPACITY';
+}
+
 function capacityError(scope: 'workspace' | 'tenant' | 'process', limit: number): TeeError {
   return new TeeError(
     'TEE_SESSION_CAPACITY',

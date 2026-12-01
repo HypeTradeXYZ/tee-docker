@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { TeeError } from '../common/tee-error';
 import type { Tenant } from '../config/schemas';
-import { SessionRegistry, type LeaseBinding } from '../session/session.registry';
+import { isSessionCapacity, SessionRegistry, type LeaseBinding } from '../session/session.registry';
 import { validateRecipient } from '../export/seal';
 import { JwtService } from './jwt.service';
 import { AccountUnlockLimiter } from './account-unlock-limiter';
@@ -82,7 +82,7 @@ export class ApiKeyService {
     private readonly accountUnlocks: AccountUnlockLimiter,
   ) {}
 
-  async mint(tenant: Tenant, req: MintApiKeyRequest): Promise<ApiKeyResult> {
+  async mint(tenant: Tenant, req: MintApiKeyRequest, refundCharge: () => void = () => undefined): Promise<ApiKeyResult> {
     const level: 'account' | 'wallet' = req.walletId !== undefined ? 'wallet' : 'account';
     const tier: ApiKeyTier = req.tier ?? DEFAULT_TIER;
 
@@ -116,7 +116,10 @@ export class ApiKeyService {
       req.password,
       TIER_SCOPES[tier],
       binding,
-    );
+    ).catch((error: unknown) => {
+      if (isSessionCapacity(error)) refundCharge();
+      throw error;
+    });
     // The lease is live now. Verify the target on the shared core handle UNDER
     // the session mutex, so the read is serialized against any concurrent
     // core-backed request on the same singleton; then sign outside the mutex.
