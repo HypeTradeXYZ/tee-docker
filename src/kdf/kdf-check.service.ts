@@ -175,7 +175,8 @@ export class KdfCheckService implements OnApplicationBootstrap {
 
     try {
       this.#status = assessKdfProbe(await this.runProbe(), this.config.maxProbeMs);
-    } catch {
+    } catch (error) {
+      this.logger.error(`KDF readiness probe threw ${describeProbeFailure(error)}`);
       this.#status = {
         backends: [],
         safe: false,
@@ -199,4 +200,11 @@ export class KdfCheckService implements OnApplicationBootstrap {
     this.logger.error(`KDF readiness check failed (${reason}); refusing startup`);
     throw new TeeError('TEE_KDF_BACKEND_UNSAFE', 'KDF readiness check failed', { reason });
   }
+}
+
+/** A failed probe's error class and code only; its message can carry storage paths, so it is never logged. */
+function describeProbeFailure(error: unknown): string {
+  const name = error instanceof Error && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(error.name) ? error.name : 'Error';
+  const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
+  return typeof code === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(code) ? `${name} ${code}` : name;
 }

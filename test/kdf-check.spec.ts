@@ -217,6 +217,14 @@ describe('KdfCheckService boot enforcement', () => {
     expect(JSON.stringify(error.mock.calls)).not.toContain('SECRET');
   });
 
+  it('names the failed probe by error class and code, never by its message', async () => {
+    await expect(init(async () => {
+      throw Object.assign(new Error('SECRET /private/path'), { code: 'ERR_DLOPEN_FAILED' });
+    })).rejects.toMatchObject({ code: 'TEE_KDF_BACKEND_UNSAFE' });
+    expect(error).toHaveBeenCalledWith('KDF readiness probe threw Error ERR_DLOPEN_FAILED');
+    expect(JSON.stringify(error.mock.calls)).not.toContain('SECRET');
+  });
+
   it('rejects listen before the HTTP adapter binds', async () => {
     const app = await createApp(async () => ({ backends: ['wasm'], probeMs: 1 }));
     await expect(app.listen(0, '127.0.0.1')).rejects.toMatchObject({
