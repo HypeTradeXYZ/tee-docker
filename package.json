@@ -25,6 +25,7 @@
     "@nestjs/core": "^11.1.6",
     "@nestjs/jwt": "^11.0.0",
     "@nestjs/platform-express": "^11.1.6",
+    "@sentry/nestjs": "11.18.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1",
     "wative-core": "2.5.7",

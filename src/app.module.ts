@@ -1,5 +1,7 @@
 import { Module } from '@nestjs/common';
 import { APP_FILTER, APP_INTERCEPTOR } from '@nestjs/core';
+import { SentryModule } from '@sentry/nestjs/setup';
+import { sentryActive } from './observability/sentry-report';
 import { ConfigModule } from './config/config.module';
 import { ErrorMapService } from './config/error-map.service';
 import { ErrorFilter } from './common/error.filter';
@@ -62,7 +64,7 @@ import { ACTIVITY_CONFIG, activityConfigFromEnv } from './observability/activity
 import { RequestActivityInterceptor } from './observability/request-activity.interceptor';
 
 @Module({
-  imports: [ConfigModule],
+  imports: [ConfigModule, ...(sentryActive() ? [SentryModule.forRoot()] : [])],
   controllers: [HealthController, WorkspacesController, AuthController, ApiKeyController, WorkspaceController, AccountsController, SignController, NetworksController, ExportController, AdminController],
   providers: [
     { provide: SERVER_KEY, useFactory: () => ServerKeyProvider.fromEnv() },

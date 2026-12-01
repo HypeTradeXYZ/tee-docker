@@ -15,6 +15,7 @@ import { SESSION_CAPACITY, type SessionCapacity } from './session-capacity';
 import type { AccountUnlockFailure, AccountUnlockLimiter } from '../auth/account-unlock-limiter';
 import { WalletTagsService } from './wallet-tags.service';
 import { ActivityLog } from '../observability/activity-log.service';
+import { flushReports, reportBackgroundFailure } from '../observability/sentry-report';
 import { damagedAccountSlugs } from './damaged-accounts';
 
 /** How a token lease is confined below the workspace: to an account, or to one wallet. */
@@ -169,6 +170,7 @@ export class SessionRegistry implements OnApplicationShutdown {
     this.#sweeper = setInterval(() => {
       void this.runSweep().catch((err) => {
         this.logger.error(`session sweep failed: ${String(err)}`);
+        reportBackgroundFailure('session-sweep', err);
       });
     }, SWEEP_INTERVAL_MS);
     this.#sweeper.unref();
@@ -221,7 +223,10 @@ export class SessionRegistry implements OnApplicationShutdown {
         .map((result) => result.reason),
     );
     if (failures.length > 0) {
-      throw new AggregateError(failures, `failed to lock ${failures.length} workspace session(s)`);
+      const lockFailure = new AggregateError(failures, `failed to lock ${failures.length} workspace session(s)`);
+      reportBackgroundFailure('shutdown-lock', lockFailure);
+      await flushReports();
+      throw lockFailure;
     }
     // The quota ledger's lifetime process lock is the outermost custody lock.
     // Release it only after every decrypted workspace and queued sweep drained.
@@ -951,6 +956,11 @@ export class SessionRegistry implements OnApplicationShutdown {
         `refusing to reconcile wallet count for ${session.workspaceSlug}: `
         + `${damaged.length} damaged account(s)`,
       );
+      reportBackgroundFailure(
+        'wallet-count-reconcile',
+        new Error(`refusing to reconcile wallet count: ${damaged.length} damaged account(s)`),
+        session.tenantId,
+      );
       return;
     }
 
@@ -992,6 +1002,7 @@ export class SessionRegistry implements OnApplicationShutdown {
         // exist to prevent, moved up one frame.
         try {
           this.logger.error(`close bookkeeping ${what} failed for ${session.sid}: ${String(err)}`);
+          reportBackgroundFailure('session-close-bookkeeping', err, session.tenantId);
         } catch {
           // Nothing left to report with.
         }
@@ -1362,6 +1373,7 @@ export class SessionRegistry implements OnApplicationShutdown {
     void task
       .catch((err) => {
         this.logger.error(`account expiry failed for session ${session.sid}: ${String(err)}`);
+        reportBackgroundFailure('account-expiry', err, session.tenantId);
         this.destroyInBackground(session.sid, 'account expiry failure');
       })
       .finally(() => this.#accountExpiryTasks.delete(task));
@@ -1415,12 +1427,14 @@ export class SessionRegistry implements OnApplicationShutdown {
   private destroyInBackground(sid: string, reason: string): void {
     void this.destroy(sid).catch((err) => {
       this.logger.error(`failed to close ${reason} ${sid}: ${String(err)}`);
+      reportBackgroundFailure('session-destroy', err);
     });
   }
 
   private releaseInBackground(sid: string, jti: string, reason: string): void {
     void this.release(sid, jti).catch((err) => {
       this.logger.error(`failed to release ${reason} ${sid}/${jti}: ${String(err)}`);
+      reportBackgroundFailure('lease-release', err);
     });
   }
 

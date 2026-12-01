@@ -12,6 +12,7 @@ import { ErrorMapService } from '../config/error-map.service';
 import { reviewedMessageOrUndefined } from './reviewed-message';
 import { TeeError } from './tee-error';
 import { ActivityLog } from '../observability/activity-log.service';
+import { reportServerError } from '../observability/sentry-report';
 
 interface ErrorBody {
   error: {
@@ -89,6 +90,18 @@ export class ErrorFilter implements ExceptionFilter {
       );
     } else {
       this.logger.warn(`[${requestId}] ${body.error.code} ${status}`);
+    }
+
+    if (status >= 500) {
+      reportServerError(exception, {
+        requestId,
+        callerSuppliedRequestId: req.headers?.['x-request-id'] === requestId,
+        method: req.method,
+        route: routeTemplate(req),
+        status,
+        code: body.error.code,
+        tenantId: req.tenant?.id,
+      });
     }
 
     // A body field is invisible to proxies and standard HTTP clients, which
@@ -186,6 +199,16 @@ export class ErrorFilter implements ExceptionFilter {
       status,
       body: { error: { code: 'internal_error', message: 'internal error', status, requestId } },
     };
+  }
+}
+
+/** The matched route pattern (e.g. /v1/accounts/:slug/export), never the raw path with its slugs. */
+function routeTemplate(req: AppRequest): string | undefined {
+  try {
+    const path = (req as { route?: { path?: unknown } }).route?.path;
+    return typeof path === 'string' ? `${req.baseUrl ?? ''}${path}` : undefined;
+  } catch {
+    return undefined;
   }
 }
 

@@ -4,6 +4,7 @@ import { TeeError } from '../common/tee-error';
 import { PATHS, type Paths } from '../config/paths';
 import type { Tenant, WorkspaceState } from '../config/schemas';
 import { ServiceStateService } from '../config/service-state.service';
+import { reportBackgroundFailure } from '../observability/sentry-report';
 import { SessionRegistry } from '../session/session.registry';
 import { WorkspaceStorageService } from './workspace-storage.service';
 import { workspacePath } from './workspace-paths';
@@ -109,6 +110,7 @@ export class WorkspacesService {
             this.logger.error(
               `quota rollback failed for ${tenant.id}/${slug}: ${String(rollbackErr)}`,
             );
+            reportBackgroundFailure('quota-rollback', rollbackErr, tenant.id);
           });
         throw err;
       }

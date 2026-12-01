@@ -59,6 +59,10 @@ services:
       # Absent, the service stops at boot with its own explicit message.
       - TEE_SECRET_HMAC_KEY
       - PANADOL_KEY
+      # Optional error reporting. Bare names so they inherit from Dokploy's
+      # Environment tab; unset means Sentry is never initialised.
+      - SENTRY_DSN
+      - SENTRY_ENVIRONMENT
       # Pinned here, not just in the image. NODE_ENV=test makes wative-core run
       # REDUCED KDF iterations *and* makes the boot probe skip itself with only
       # an info log — the one KDF escape hatch that fails open rather than
