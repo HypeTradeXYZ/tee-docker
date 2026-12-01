@@ -1,6 +1,7 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
 import { TeeError } from '../common/tee-error';
+import { boundedArray } from '../common/bounded-array';
 import { invalidBodyMessage } from '../common/invalid-body';
 import { CurrentSession, CurrentTokenTenant, WorkspaceGuard } from '../auth/workspace.guard';
 import { RequireScopes, ScopesGuard } from '../auth/scopes.guard';
@@ -51,7 +52,7 @@ const ImportKey = z.object({
   privateKey: z.string().min(1),
   vm: z.enum(['evm', 'svm']).optional(),
 }).strict();
-const SetTags = z.object({ tags: z.array(z.string()).max(32) }).strict();
+const SetTags = z.object({ tags: boundedArray(z.string(), 32) }).strict();
 
 @Controller('accounts')
 @UseGuards(WorkspaceGuard, ScopesGuard, AccountScopeGuard, WalletScopeGuard)

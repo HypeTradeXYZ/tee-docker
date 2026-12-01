@@ -91,6 +91,7 @@ describe('mint-rate-limit-flow', () => {
       ['a malformed body', { nope: 1 }, 400],
       ['a malformed slug', { workspace: 'BAD SLUG', password: 'pw' }, 400],
       ['an unknown scope', { workspace: 'desk-a', password: 'pw', scopes: ['fly'] }, 400],
+      ['an oversized scopes array', { workspace: 'desk-a', password: 'pw', scopes: Array(50_000).fill(1) }, 400],
       ['an unknown workspace', { workspace: 'no-such-desk', password: 'pw' }, 404],
     ];
 

@@ -2,6 +2,7 @@ import { Body, Controller, Delete, Get, HttpCode, Post, Req, Res, UseGuards } fr
 import type { Response } from 'express';
 import { z } from 'zod';
 import { TeeError } from '../common/tee-error';
+import { boundedArray } from '../common/bounded-array';
 import type { AppRequest, CredentialLevel } from '../common/http';
 import { invalidBodyMessage } from '../common/invalid-body';
 import type { Tenant } from '../config/schemas';
@@ -28,7 +29,7 @@ const TokenBody = z.object({
   workspace: z.string(),
   password: z.string().min(1),
   // Bounded so an oversized array cannot buy CPU on the uncharged path.
-  scopes: z.array(z.string().max(32)).min(1).max(GRANTABLE_SCOPES.size).optional(),
+  scopes: boundedArray(z.string().max(32), GRANTABLE_SCOPES.size, 1).optional(),
 }).strict();
 const RefreshBody = z.object({}).strict();
 
