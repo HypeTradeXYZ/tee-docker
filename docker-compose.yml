@@ -21,13 +21,12 @@ services:
     init: true
     restart: unless-stopped
 
-    # Must outlast the longest in-flight operation. The service signs and
-    # manages keys but never calls a chain RPC, so the longest drain is now a
-    # KDF unlock or a batch wallet derive/seed, while Docker's default stop
-    # grace is 10s — so a redeploy mid-operation would SIGKILL the process
-    # mid-drain. SIGKILL cannot be caught, so the fatal-exit lock release does
-    # not cover it, and the state lock is left stranded for a human to clear.
-    stop_grace_period: 30s
+    # Must outlast the service's own shutdown deadline. SIGTERM gives the
+    # graceful drain 20s, then the fatal path locks every handle within 5s and
+    # a 10s watchdog forces the exit; each step can also wait out one
+    # synchronous KDF or derive stall. SIGKILL cannot be caught, so a grace
+    # shorter than that leaves the state lock stranded for a human to clear.
+    stop_grace_period: 60s
 
     # Never raise this. Two instances against one state directory is the
     # failure the lock exists to prevent.

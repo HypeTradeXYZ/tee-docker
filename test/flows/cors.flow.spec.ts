@@ -219,6 +219,9 @@ describe('cors-flow', () => {
       harness.app.get(ShutdownState).beforeApplicationShutdown();
       const res = await http().get('/v1/health').expect(503);
       expect(res.body).toEqual({ status: 'shutting_down' });
+      // Draining: the connection closes after this response instead of
+      // lingering for the keep-alive timeout and outliving the stop grace.
+      expect(res.headers.connection).toBe('close');
     });
   });
 });

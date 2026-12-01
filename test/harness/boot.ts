@@ -13,6 +13,7 @@ import {
   type AccountCustodyScheduler,
 } from '../../src/session/session.registry';
 import { installRequestIdMiddleware } from '../../src/common/request-id.middleware';
+import { installHttpDrain } from '../../src/common/http-drain';
 import { installCors } from '../../src/common/cors';
 import {
   WORKSPACE_CREATION_CLOCK,
@@ -141,6 +142,7 @@ export async function boot(options: BootOptions = {}): Promise<Harness> {
     const moduleRef = await builder.compile();
     app = moduleRef.createNestApplication();
     installRequestIdMiddleware(app);
+    installHttpDrain(app);
     installCors(
       app,
       tenants.flatMap((tenant) => (tenant as { origins?: string[] }).origins ?? []),

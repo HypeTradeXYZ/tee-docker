@@ -1275,6 +1275,22 @@ describe('SessionRegistry.lockAllHandlesBestEffort (L-12)', () => {
     expect(stateClose).toHaveBeenCalledTimes(1);
   });
 
+  // The shutdown-deadline path: a request still holding the session mutex
+  // keeps its handle from closing, but revocation and the ledger release must
+  // not wait on it, or a hung request strands the state lock.
+  it('revokes and releases the ledger even when a request holds the session mutex', async () => {
+    const lock = jest.fn<Promise<void>, []>().mockResolvedValue(undefined);
+    const { registry, stateClose } = fixture(lock);
+    const grant = await registry.create(tenantFixture(), 'desk-a', 'password', ['read']);
+    void registry.withSession(grant.session, () => new Promise<void>(() => undefined));
+
+    const failures = await registry.lockAllHandlesBestEffort(25);
+    expect(failures.map(String).join()).toContain('timed out');
+    expect(lock).not.toHaveBeenCalled();
+    expect(stateClose).toHaveBeenCalledTimes(1);
+    expect(registry.get(grant.session.sid, grant.lease.jti, 'acme', 'desk-a', ['read'], 900)).toBeNull();
+  });
+
   it('locks a workspace whose open is still in flight', async () => {
     // The defect this primitive shipped with: iterating #workspaces alone
     // misses an entry still opening, and reports total success while a fully

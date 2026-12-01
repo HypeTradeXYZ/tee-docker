@@ -5,7 +5,12 @@ import { SessionRegistry } from '../src/session/session.registry';
 
 jest.mock('../src/observability/sentry-report', () => ({ reportFatal: jest.fn() }));
 
-import { installFatalHandlers, type FatalProcess } from '../src/fatal-handlers';
+import {
+  installFatalHandlers,
+  LOCK_BUDGET_MS,
+  SHUTDOWN_DEADLINE_MS,
+  type FatalProcess,
+} from '../src/fatal-handlers';
 import { reportFatal } from '../src/observability/sentry-report';
 
 const reportFatalMock = reportFatal as jest.MockedFunction<typeof reportFatal>;
@@ -99,5 +104,66 @@ describe('installFatalHandlers', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  describe('shutdown deadline', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it('waits out the graceful drain, then locks before exiting', async () => {
+      const { target, order, exited, lock } = rig(() => Promise.resolve([]));
+      target.emit('SIGTERM');
+      await jest.advanceTimersByTimeAsync(SHUTDOWN_DEADLINE_MS - 1);
+      expect(lock).not.toHaveBeenCalled();
+      expect(order).toEqual([]);
+
+      await jest.advanceTimersByTimeAsync(1);
+      expect(await exited).toBe(1);
+      expect(lock).toHaveBeenCalledWith(LOCK_BUDGET_MS);
+      expect(order).toEqual(['activity', 'locked', 'reported', 'exit']);
+      expect(reportFatalMock).toHaveBeenCalledWith('shutdownDeadline', expect.any(Error), 0);
+    });
+
+    // A persistent listener swallows the signal Nest re-raises after a clean
+    // drain, and the process would then live on until the deadline kills it.
+    it('drops its signal listener on the first signal, so a re-raised signal still terminates', () => {
+      const { target } = rig(() => Promise.resolve([]));
+      expect(target.listenerCount('SIGTERM')).toBe(1);
+      target.emit('SIGTERM');
+      expect(target.listenerCount('SIGTERM')).toBe(0);
+    });
+
+    it('arms one deadline however many stop signals arrive', async () => {
+      const { target, order, lock } = rig(() => Promise.resolve([]));
+      target.emit('SIGTERM');
+      await jest.advanceTimersByTimeAsync(SHUTDOWN_DEADLINE_MS / 2);
+      target.emit('SIGINT');
+      await jest.advanceTimersByTimeAsync(SHUTDOWN_DEADLINE_MS / 2);
+      expect(lock).toHaveBeenCalledTimes(1);
+      // Stay short of the exit watchdog, which would exit a second time here.
+      await jest.advanceTimersByTimeAsync(SHUTDOWN_DEADLINE_MS / 4);
+      expect(lock).toHaveBeenCalledTimes(1);
+      expect(order.filter((step) => step === 'exit')).toHaveLength(1);
+    });
+
+    it('runs the fatal path once when a fatal error lands during the drain', async () => {
+      const { target, lock } = rig(() => Promise.resolve([]));
+      target.emit('SIGTERM');
+      target.emit('uncaughtException', new Error('boom'));
+      await jest.advanceTimersByTimeAsync(SHUTDOWN_DEADLINE_MS);
+      expect(lock).toHaveBeenCalledTimes(1);
+      expect(reportFatalMock).toHaveBeenCalledTimes(1);
+      expect(reportFatalMock).toHaveBeenCalledWith('uncaughtException', expect.any(Error), 0);
+    });
+
+    it('does nothing without a stop signal', async () => {
+      const { lock } = rig(() => Promise.resolve([]));
+      await jest.advanceTimersByTimeAsync(SHUTDOWN_DEADLINE_MS * 2);
+      expect(lock).not.toHaveBeenCalled();
+    });
   });
 });

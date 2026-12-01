@@ -4,7 +4,9 @@ import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { INestApplication } from '@nestjs/common';
 import { AppModule } from './app.module';
+import type { Server } from 'node:http';
 import { installRequestIdMiddleware } from './common/request-id.middleware';
+import { installHttpDrain, KEEP_ALIVE_TIMEOUT_MS } from './common/http-drain';
 import { installCors } from './common/cors';
 import { OperatorConfigService } from './config/operator-config.service';
 import { takeHeldServiceState } from './config/config.module';
@@ -26,11 +28,13 @@ async function bootstrap(): Promise<void> {
   booted = app;
   installFatalHandlers(app);
   installRequestIdMiddleware(app);
+  installHttpDrain(app);
   installCors(app, app.get(OperatorConfigService).all.flatMap((tenant) => tenant.origins));
   app.setGlobalPrefix('v1');
   app.enableShutdownHooks();
 
   const port = Number(process.env.PORT ?? 3000);
+  (app.getHttpServer() as Server).keepAliveTimeout = KEEP_ALIVE_TIMEOUT_MS;
   await app.listen(port);
 
   // Port and env-file names only — no filesystem locations in startup output.
